@@ -31,6 +31,7 @@ pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>
         current_ret: None,
         in_ensures: false,
         in_spec: false,
+        loop_depth: 0,
     };
     tc.run(&program);
     if tc.errors.is_empty() {
@@ -78,6 +79,7 @@ pub(crate) struct TypeChecker {
     pub(crate) current_ret: Option<Type>,
     pub(crate) in_ensures: bool,
     pub(crate) in_spec: bool,
+    pub(crate) loop_depth: usize,
 }
 
 impl TypeChecker {
@@ -509,7 +511,9 @@ impl TypeChecker {
                     self.expect_type(&ty, &Type::Bool, inv.span, "for loop invariant");
                 }
                 self.in_spec = prev_spec;
+                self.loop_depth += 1;
                 self.check_block(body, Some(&Type::Unit));
+                self.loop_depth -= 1;
                 self.pop_scope();
             }
             Stmt::While {
@@ -550,7 +554,9 @@ impl TypeChecker {
                 }
                 self.in_spec = prev_spec;
 
+                self.loop_depth += 1;
                 self.check_block(body, Some(&Type::Unit));
+                self.loop_depth -= 1;
             }
             Stmt::Assert { expr, .. } => {
                 let prev_spec = self.in_spec;
@@ -573,6 +579,24 @@ impl TypeChecker {
                     self.warnings.push(Diagnostic::warning(
                         "W0201",
                         "assume introduces an unproved axiom into a verified function",
+                        *span,
+                    ));
+                }
+            }
+            Stmt::Break(span) => {
+                if self.loop_depth == 0 {
+                    self.errors.push(Diagnostic::error(
+                        "E0265",
+                        "'break' can only be used inside a loop",
+                        *span,
+                    ));
+                }
+            }
+            Stmt::Continue(span) => {
+                if self.loop_depth == 0 {
+                    self.errors.push(Diagnostic::error(
+                        "E0265",
+                        "'continue' can only be used inside a loop",
                         *span,
                     ));
                 }

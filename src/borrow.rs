@@ -113,7 +113,11 @@ impl<'a> BorrowChecker<'a> {
             Stmt::Print { expr, .. } | Stmt::Expr(expr) => {
                 self.check_expr(expr, false);
             }
-            Stmt::Assert { .. } | Stmt::Assume { .. } | Stmt::Return { value: None, .. } => {}
+            Stmt::Assert { .. }
+            | Stmt::Assume { .. }
+            | Stmt::Break(_)
+            | Stmt::Continue(_)
+            | Stmt::Return { value: None, .. } => {}
         }
     }
 

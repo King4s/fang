@@ -260,7 +260,7 @@ pub(crate) fn find_expr_by_span_in_block<'a, F: Fn(&Expr) -> bool>(
                 .or_else(|| find_expr_by_span_in_block(body, target, pred)),
             Stmt::While { cond, body, .. } => find_expr_by_span(cond, target, pred)
                 .or_else(|| find_expr_by_span_in_block(body, target, pred)),
-            Stmt::Return { value: None, .. } => None,
+            Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => None,
         };
         if found.is_some() {
             return found;

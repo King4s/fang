@@ -418,6 +418,8 @@ pub enum Stmt {
         value: Option<Expr>,
         span: Span,
     },
+    Break(Span),
+    Continue(Span),
     Print {
         expr: Expr,
         newline: bool,

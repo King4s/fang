@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
-use crate::ast::{Block, CheckedProgram, Expr, Function, Span, Stmt, Type};
+use crate::ast::{Block, CheckedProgram, Expr, ExprKind, Function, Span, Stmt, Type};
 pub use crate::formula::{Formula, Term, VcKind, VerificationCondition};
 use crate::formula::{collect_modified_vars, SymVal};
 
@@ -18,6 +18,7 @@ pub fn generate_vcs(checked: &CheckedProgram) -> Vec<VerificationCondition> {
         result_val: None,
         spec_depth: 0,
         terminated: false,
+        loop_stack: Vec::new(),
     };
     for f in &checked.program.functions {
         if f.attrs.trusted || f.attrs.unproved {
@@ -26,6 +27,13 @@ pub fn generate_vcs(checked: &CheckedProgram) -> Vec<VerificationCondition> {
         gen.verify_fn(f);
     }
     gen.vcs
+}
+
+struct LoopCtx {
+    invariants: Vec<Expr>,
+    decreases: Option<Expr>,
+    dec_before: Option<Term>,
+    for_next: Option<(String, Term)>,
 }
 
 pub(crate) struct VcGen<'a> {
@@ -41,6 +49,7 @@ pub(crate) struct VcGen<'a> {
     pub(crate) result_val: Option<SymVal>,
     pub(crate) spec_depth: usize,
     pub(crate) terminated: bool,
+    loop_stack: Vec<LoopCtx>,
 }
 
 impl<'a> VcGen<'a> {
@@ -328,6 +337,44 @@ impl<'a> VcGen<'a> {
                 let f = self.eval_formula(expr, false);
                 self.path_conds.push(f);
             }
+            Stmt::Break(_) => {
+                self.terminated = true;
+            }
+            Stmt::Continue(_) => {
+                if let Some(ctx) = self.loop_stack.last() {
+                    let invariants = ctx.invariants.clone();
+                    let decreases = ctx.decreases.clone();
+                    let dec_before = ctx.dec_before.clone();
+                    let for_next = ctx.for_next.clone();
+                    let saved_var = for_next
+                        .as_ref()
+                        .and_then(|(v, next)| self.env.insert(v.clone(), SymVal::Int(next.clone())));
+                    for inv in &invariants {
+                        let goal = self.eval_formula(inv, false);
+                        self.emit(
+                            VcKind::LoopInvariantPreserved,
+                            "loop invariant is preserved on continue",
+                            inv.span,
+                            goal,
+                        );
+                    }
+                    if let (Some(d), Some(before)) = (&decreases, dec_before) {
+                        let after = self.eval_term(d, false);
+                        self.emit(
+                            VcKind::LoopTerminationDecreases,
+                            "decreases measure strictly decreases on continue",
+                            d.span,
+                            Formula::Lt(after, before),
+                        );
+                    }
+                    if let Some((v, _)) = for_next {
+                        if let Some(old) = saved_var {
+                            self.env.insert(v, old);
+                        }
+                    }
+                }
+                self.terminated = true;
+            }
             Stmt::Return { value, span } => {
                 let ret = value
                     .as_ref()
@@ -418,7 +465,14 @@ impl<'a> VcGen<'a> {
             self.path_conds.push(f);
         }
 
+        self.loop_stack.push(LoopCtx {
+            invariants: invariants.to_vec(),
+            decreases: None,
+            dec_before: None,
+            for_next: Some((var.to_string(), Term::add(i_sym.clone(), Term::Int(1)))),
+        });
         let _ = self.eval_block(body);
+        self.loop_stack.pop();
 
         if !self.terminated {
             self.env
@@ -443,16 +497,23 @@ impl<'a> VcGen<'a> {
                 self.havoc_preserving_seq_len("postfor", mv, &ty);
             }
         }
-        self.env.insert(var.to_string(), SymVal::Int(e.clone()));
+        let has_break = block_has_break(body);
+        if !has_break {
+            self.env.insert(var.to_string(), SymVal::Int(e.clone()));
+        }
         let mut post_invs = Vec::new();
         for inv in invariants {
             post_invs.push(self.eval_formula(inv, false));
         }
         if !post_invs.is_empty() {
-            self.path_conds.push(Formula::implies(
-                Formula::Le(s, e),
-                Formula::and_all(post_invs),
-            ));
+            if has_break {
+                self.path_conds.push(Formula::and_all(post_invs));
+            } else {
+                self.path_conds.push(Formula::implies(
+                    Formula::Le(s, e),
+                    Formula::and_all(post_invs),
+                ));
+            }
         }
         if let Some(old) = prev_var {
             self.env.insert(var.to_string(), old);
@@ -520,7 +581,14 @@ impl<'a> VcGen<'a> {
             t
         });
 
+        self.loop_stack.push(LoopCtx {
+            invariants: invariants.to_vec(),
+            decreases: decreases.cloned(),
+            dec_before: dec_before.clone(),
+            for_next: None,
+        });
         let _ = self.eval_block(body);
+        self.loop_stack.pop();
 
         if !self.terminated {
             for inv in invariants {
@@ -556,7 +624,36 @@ impl<'a> VcGen<'a> {
             let f = self.eval_formula(inv, false);
             self.path_conds.push(f);
         }
-        let exit_cond = self.eval_formula(cond, false);
-        self.path_conds.push(Formula::not(exit_cond));
+        if !block_has_break(body) {
+            let exit_cond = self.eval_formula(cond, false);
+            self.path_conds.push(Formula::not(exit_cond));
+        }
+    }
+}
+
+fn block_has_break(block: &Block) -> bool {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Break(_) => return true,
+            Stmt::Expr(e) => {
+                if expr_has_break(e) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    block.tail.as_ref().is_some_and(|t| expr_has_break(t))
+}
+
+fn expr_has_break(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => block_has_break(then_branch) || else_branch.as_ref().is_some_and(block_has_break),
+        ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_has_break(&a.body)),
+        _ => false,
     }
 }

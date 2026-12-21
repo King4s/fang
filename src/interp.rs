@@ -17,6 +17,8 @@ pub fn eval_call(
         steps: 0,
         max_steps: 200_000,
         pending_return: None,
+        pending_break: false,
+        pending_continue: false,
         ret_enum: None,
     };
     let mut env = HashMap::new();
@@ -31,6 +33,8 @@ pub fn run_main(checked: &CheckedProgram) -> Result<Vec<String>, String> {
         steps: 0,
         max_steps: 2_000_000,
         pending_return: None,
+        pending_break: false,
+        pending_continue: false,
         ret_enum: None,
     };
     let mut env = HashMap::new();
@@ -60,6 +64,8 @@ pub fn run_tests(checked: &CheckedProgram) -> Vec<(String, Result<(), String>)> 
             steps: 0,
             max_steps: 2_000_000,
             pending_return: None,
+            pending_break: false,
+            pending_continue: false,
             ret_enum: None,
         };
         let mut env = HashMap::new();
@@ -76,12 +82,16 @@ struct Interp<'a> {
     steps: usize,
     max_steps: usize,
     pending_return: Option<Value>,
+    pending_break: bool,
+    pending_continue: bool,
     ret_enum: Option<String>,
 }
 
 enum Flow {
     Next(Value),
     Return(Value),
+    Break,
+    Continue,
 }
 
 impl<'a> Interp<'a> {
@@ -122,6 +132,7 @@ impl<'a> Interp<'a> {
         };
         let ret = match self.eval_block(&f.body, &mut env)? {
             Flow::Next(v) | Flow::Return(v) => v,
+            Flow::Break | Flow::Continue => Value::Unit,
         };
         self.ret_enum = prev_enum;
         self.pending_return = prev_ret;
@@ -221,8 +232,10 @@ impl<'a> Interp<'a> {
                     while i < e {
                         self.tick()?;
                         env.insert(var.clone(), Value::Int(i));
-                        if let Flow::Return(v) = self.eval_block(body, env)? {
-                            return Ok(Flow::Return(v));
+                        match self.eval_block(body, env)? {
+                            Flow::Return(v) => return Ok(Flow::Return(v)),
+                            Flow::Break => break,
+                            Flow::Continue | Flow::Next(_) => {}
                         }
                         i += 1;
                     }
@@ -235,11 +248,15 @@ impl<'a> Interp<'a> {
                 Stmt::While { cond, body, .. } => {
                     while self.eval_expr(cond, env)?.as_bool()? {
                         self.tick()?;
-                        if let Flow::Return(v) = self.eval_block(body, env)? {
-                            return Ok(Flow::Return(v));
+                        match self.eval_block(body, env)? {
+                            Flow::Return(v) => return Ok(Flow::Return(v)),
+                            Flow::Break => break,
+                            Flow::Continue | Flow::Next(_) => {}
                         }
                     }
                 }
+                Stmt::Break(_) => return Ok(Flow::Break),
+                Stmt::Continue(_) => return Ok(Flow::Continue),
                 Stmt::Assert { expr, .. } => {
                     if !self.eval_expr(expr, env)?.as_bool()? {
                         return Err("runtime assertion failed".into());
@@ -271,6 +288,14 @@ impl<'a> Interp<'a> {
                     let _ = self.eval_expr(e, env)?;
                     if let Some(rv) = self.pending_return.take() {
                         return Ok(Flow::Return(rv));
+                    }
+                    if self.pending_break {
+                        self.pending_break = false;
+                        return Ok(Flow::Break);
+                    }
+                    if self.pending_continue {
+                        self.pending_continue = false;
+                        return Ok(Flow::Continue);
                     }
                 }
             }
@@ -449,6 +474,14 @@ impl<'a> Interp<'a> {
                             self.pending_return = Some(v.clone());
                             Ok(v)
                         }
+                        Flow::Break => {
+                            self.pending_break = true;
+                            Ok(Value::Unit)
+                        }
+                        Flow::Continue => {
+                            self.pending_continue = true;
+                            Ok(Value::Unit)
+                        }
                     }
                 } else if let Some(eb) = else_branch {
                     match self.eval_block(eb, env)? {
@@ -456,6 +489,14 @@ impl<'a> Interp<'a> {
                         Flow::Return(v) => {
                             self.pending_return = Some(v.clone());
                             Ok(v)
+                        }
+                        Flow::Break => {
+                            self.pending_break = true;
+                            Ok(Value::Unit)
+                        }
+                        Flow::Continue => {
+                            self.pending_continue = true;
+                            Ok(Value::Unit)
                         }
                     }
                 } else {

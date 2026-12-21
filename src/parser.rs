@@ -435,6 +435,16 @@ impl Parser {
                 TokenKind::While => stmts.push(self.parse_while()?),
                 TokenKind::Assert => stmts.push(self.parse_assert()?),
                 TokenKind::Assume => stmts.push(self.parse_assume()?),
+                TokenKind::Break => {
+                    let tok = self.advance();
+                    self.expect(TokenKind::Semi, "';'")?;
+                    stmts.push(Stmt::Break(tok.span));
+                }
+                TokenKind::Continue => {
+                    let tok = self.advance();
+                    self.expect(TokenKind::Semi, "';'")?;
+                    stmts.push(Stmt::Continue(tok.span));
+                }
                 TokenKind::Return => stmts.push(self.parse_return()?),
                 TokenKind::Print | TokenKind::Println => stmts.push(self.parse_print()?),
                 TokenKind::Ident(_) if *self.peek_at(1) == TokenKind::Eq => {

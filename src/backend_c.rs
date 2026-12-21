@@ -273,6 +273,8 @@ impl<'a> CEmitter<'a> {
                 self.indent -= 1;
                 self.line("}");
             }
+            Stmt::Break(_) => self.line("break;"),
+            Stmt::Continue(_) => self.line("continue;"),
             Stmt::Return { value: Some(v), .. } => {
                 self.line(&format!("return {};", self.fmt_expr(v)));
             }

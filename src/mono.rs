@@ -290,7 +290,7 @@ fn rewrite_block(
             Stmt::Return { value: Some(v), .. } => {
                 rewrite_expr(v, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
             }
-            Stmt::Return { value: None, .. } => {}
+            Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
     if let Some(tail) = &mut block.tail {

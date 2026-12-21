@@ -479,6 +479,8 @@ impl<'a> RustEmitter<'a> {
                 }
             }
             Stmt::Assume { .. } => {}
+            Stmt::Break(_) => self.line("break;"),
+            Stmt::Continue(_) => self.line("continue;"),
             Stmt::Return { value, .. } => match value {
                 Some(e) => {
                     let s = self.fmt_expr(e);

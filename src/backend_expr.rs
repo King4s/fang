@@ -265,6 +265,8 @@ impl<'a> RustEmitter<'a> {
                     }
                 }
                 Stmt::Assume { .. } | Stmt::While { .. } | Stmt::For { .. } => {}
+                Stmt::Break(_) => parts.push("break;".into()),
+                Stmt::Continue(_) => parts.push("continue;".into()),
             }
         }
         if let Some(tail) = &block.tail {

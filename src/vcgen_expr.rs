@@ -571,6 +571,10 @@ impl<'a> VcGen<'a> {
                                     lt,
                                     Term::add(Term::mul(Term::Int(pow), st.clone()), Term::Int(pow)),
                                 ));
+                                if let Some((_, max_val)) = res_ty.int_bounds() {
+                                    let max_shifted = max_val >> k;
+                                    self.seq_facts.push(Formula::Le(st.clone(), Term::Int(max_shifted)));
+                                }
                             }
                         }
                     }
@@ -581,10 +585,15 @@ impl<'a> VcGen<'a> {
                 let lt = self.eval_term(lhs, check_runtime);
                 let rt = self.eval_term(rhs, check_runtime);
                 let res = self.fresh_sym("bit", res_ty);
-                if res_ty.is_unsigned() {
-                    if let SymVal::Int(ref bt) = res {
+                if let SymVal::Int(ref bt) = res {
+                    if res_ty.is_unsigned() {
                         self.seq_facts.push(Formula::Le(bt.clone(), lt));
                         self.seq_facts.push(Formula::Le(bt.clone(), rt));
+                    } else if let Term::Int(mask) = rt {
+                        if mask >= 0 {
+                            self.seq_facts.push(Formula::Ge(bt.clone(), Term::Int(0)));
+                            self.seq_facts.push(Formula::Le(bt.clone(), Term::Int(mask)));
+                        }
                     }
                 }
                 res
