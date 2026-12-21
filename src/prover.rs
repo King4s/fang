@@ -1,5 +1,5 @@
 use crate::formula::{Formula, Term, VerificationCondition};
-use crate::linear::{solve_conjunction, BranchRes};
+use crate::linear::{solve_conjunction, solve_conjunction_refs, BranchRes};
 use crate::prover_lift::{coi_prune, formula_has_forall, formula_needs_lift, term_needs_lift, LiftCtx};
 use crate::quant::{collect_candidates, extract_and_skolemize, subst_formula};
 use crate::smtlib;
@@ -43,29 +43,24 @@ pub fn prove_vc(vc: &VerificationCondition, mode: SolverMode) -> ProofOutcome {
 
 /// Refute `premises ∧ ¬goal`. If every disjunctive branch is UNSAT, the VC is proved.
 pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
+    prove_builtin_parts(&vc.premises, &vc.goal)
+}
+
+fn prove_builtin_parts(premises: &[Formula], goal: &Formula) -> ProofOutcome {
     // 0. Instant O(1) syntactic fast-path for trivial VCs.
-    if matches!(vc.goal, Formula::Bool(true))
-        || vc.premises.iter().any(|p| matches!(p, Formula::Bool(false)) || p == &vc.goal)
-        || matches!(&vc.goal, Formula::Eq(a, b) | Formula::Le(a, b) | Formula::Ge(a, b) if a == b)
+    if matches!(goal, Formula::Bool(true))
+        || premises.iter().any(|p| matches!(p, Formula::Bool(false)) || p == goal)
+        || matches!(goal, Formula::Eq(a, b) | Formula::Le(a, b) | Formula::Ge(a, b) if a == b)
     {
         return ProofOutcome::Proved;
     }
 
     // 0.25. Sound goal-conjunction splitting: `P => (A ∧ B)` iff `(P => A) ∧ (P => B)`.
-    if let Formula::And(ref subgoals) = vc.goal {
+    if let Formula::And(ref subgoals) = goal {
         if subgoals.len() > 1 {
             let mut unknown: Option<String> = None;
             for sg in subgoals {
-                let sub_vc = VerificationCondition {
-                    id: vc.id,
-                    function: vc.function.clone(),
-                    kind: vc.kind,
-                    description: vc.description.clone(),
-                    span: vc.span,
-                    premises: vc.premises.clone(),
-                    goal: sg.clone(),
-                };
-                match prove_builtin(&sub_vc) {
+                match prove_builtin_parts(premises, sg) {
                     ProofOutcome::Proved => continue,
                     ProofOutcome::Refuted { counterexample } => {
                         return ProofOutcome::Refuted { counterexample };
@@ -85,18 +80,18 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
     }
 
     // 0.5. Direct flat-conjunction fast-path: bypass Skolemize/LiftCtx/NNF/DPLL for atomic
-    //      and conjunctive-atomic goals (overflow, bounds, shift, postcondition conjunctions).
-    if vc.premises.iter().all(is_flat_conj_no_lift) {
+    //      and conjunctive-atomic goals without cloning Formula/Term trees.
+    if premises.iter().all(is_flat_conj_no_lift) {
         let mut neg_subgoals = Vec::new();
-        if collect_negated_atomic_subgoals(&vc.goal, &mut neg_subgoals) && !neg_subgoals.is_empty() {
-            let mut lits = Vec::with_capacity(vc.premises.len() + 1);
-            for p in &vc.premises {
-                push_flat_lits(p, &mut lits);
+        if collect_negated_atomic_subgoals(goal, &mut neg_subgoals) && !neg_subgoals.is_empty() {
+            let mut lits: Vec<&Formula> = Vec::with_capacity(premises.len() + 1);
+            for p in premises {
+                push_flat_lit_refs(p, &mut lits);
             }
             let mut unknown: Option<String> = None;
-            for ng in neg_subgoals {
+            for ng in &neg_subgoals {
                 lits.push(ng);
-                let res = solve_conjunction(&lits, false);
+                let res = solve_conjunction_refs(&lits, false);
                 lits.pop();
                 match res {
                     BranchRes::Unsat => continue,
@@ -119,35 +114,19 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
         }
     }
 
-    let base_premises = if vc.premises.len() > 24 && !has_forall_slice(&vc.premises) {
-        let pruned = coi_prune(&vc.premises, &vc.goal);
-        if pruned.len() < vc.premises.len() {
-            let pruned_vc = VerificationCondition {
-                id: vc.id,
-                function: vc.function.clone(),
-                kind: vc.kind,
-                description: vc.description.clone(),
-                span: vc.span,
-                premises: pruned,
-                goal: vc.goal.clone(),
-            };
-            if matches!(prove_builtin_inner(&pruned_vc), ProofOutcome::Proved) {
-                return ProofOutcome::Proved;
-            }
+    if premises.len() > 24 && !has_forall_slice(premises) {
+        let pruned = coi_prune(premises, goal);
+        if pruned.len() < premises.len()
+            && matches!(prove_builtin_inner_with(&pruned, goal), ProofOutcome::Proved)
+        {
+            return ProofOutcome::Proved;
         }
-        &vc.premises
-    } else {
-        &vc.premises
-    };
-    prove_builtin_inner_with(base_premises, &vc.goal)
+    }
+    prove_builtin_inner_with(premises, goal)
 }
 
 fn has_forall_slice(fs: &[Formula]) -> bool {
     fs.iter().any(formula_has_forall)
-}
-
-fn prove_builtin_inner(vc: &VerificationCondition) -> ProofOutcome {
-    prove_builtin_inner_with(&vc.premises, &vc.goal)
 }
 
 fn prove_builtin_inner_with(premises: &[Formula], goal: &Formula) -> ProofOutcome {
@@ -341,14 +320,14 @@ fn collect_negated_atomic_subgoals(goal: &Formula, out: &mut Vec<Formula>) -> bo
     }
 }
 
-fn push_flat_lits(f: &Formula, out: &mut Vec<Formula>) {
+fn push_flat_lit_refs<'a>(f: &'a Formula, out: &mut Vec<&'a Formula>) {
     match f {
         Formula::And(vs) => {
             for v in vs {
-                push_flat_lits(v, out);
+                push_flat_lit_refs(v, out);
             }
         }
-        other => out.push(other.clone()),
+        other => out.push(other),
     }
 }
 

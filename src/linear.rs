@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::formula::{Formula, Term};
 use crate::linear_fm::{run_fourier_motzkin, LinearIneq, VarTable};
 
@@ -212,32 +210,42 @@ fn update_bound_from_unary(
 }
 
 pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
+    let refs: Vec<&Formula> = lits.iter().collect();
+    solve_conjunction_refs(&refs, initial_approx)
+}
+
+pub fn solve_conjunction_refs(lits: &[&Formula], initial_approx: bool) -> BranchRes {
     let mut vars = VarTable::default();
-    let mut bool_pos: HashMap<String, bool> = HashMap::new();
+    let mut bool_pos: Vec<(&str, bool)> = Vec::new();
     let mut ineqs: Vec<LinearIneq> = Vec::with_capacity(lits.len());
     let mut approx = initial_approx;
     let mut nonlin_ops: Vec<NonlinOp> = Vec::new();
+    let mut has_var_eq = false;
 
-    for lit in lits {
+    for &lit in lits {
         match lit {
             Formula::Bool(false) => return BranchRes::Unsat,
             Formula::Bool(true) => {}
             Formula::Atom(a) => {
-                if let Some(&prev) = bool_pos.get(a) {
+                let s = a.as_str();
+                if let Some(&(_, prev)) = bool_pos.iter().find(|&&(k, _)| k == s) {
                     if !prev {
                         return BranchRes::Unsat;
                     }
+                } else {
+                    bool_pos.push((s, true));
                 }
-                bool_pos.insert(a.clone(), true);
             }
             Formula::Not(inner) => {
                 if let Formula::Atom(a) = inner.as_ref() {
-                    if let Some(&prev) = bool_pos.get(a) {
+                    let s = a.as_str();
+                    if let Some(&(_, prev)) = bool_pos.iter().find(|&&(k, _)| k == s) {
                         if prev {
                             return BranchRes::Unsat;
                         }
+                    } else {
+                        bool_pos.push((s, false));
                     }
-                    bool_pos.insert(a.clone(), false);
                 } else {
                     approx = true;
                 }
@@ -259,6 +267,9 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
             Formula::Eq(a, b) => {
+                if matches!((a, b), (Term::Var(_), Term::Var(_))) {
+                    has_var_eq = true;
+                }
                 match (
                     make_ineq(a, b, 0, &mut vars, &mut approx, &mut nonlin_ops),
                     make_ineq(b, a, 0, &mut vars, &mut approx, &mut nonlin_ops),
@@ -283,15 +294,15 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
     }
 
     // Minimal congruence closure for array reads (only scan reads if var==var exists).
-    let mut eq_pairs: Vec<(&str, &str)> = Vec::new();
-    for lit in lits {
-        if let Formula::Eq(Term::Var(va), Term::Var(vb)) = lit {
-            eq_pairs.push((va.as_str(), vb.as_str()));
+    if has_var_eq {
+        let mut eq_pairs: Vec<(&str, &str)> = Vec::new();
+        for &lit in lits {
+            if let Formula::Eq(Term::Var(va), Term::Var(vb)) = lit {
+                eq_pairs.push((va.as_str(), vb.as_str()));
+            }
         }
-    }
-    if !eq_pairs.is_empty() {
         let mut reads: Vec<(String, String)> = Vec::new();
-        for lit in lits {
+        for &lit in lits {
             collect_select_reads(lit, &mut reads);
         }
         if reads.len() > 1 {
@@ -444,18 +455,19 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
         }
     }
 
-    // Propagate unit-interval equalities into multi-var constraints (fast path).
-    let mut fixed: Vec<Option<i128>> = vec![None; vars.len()];
-    let mut has_fixed = false;
+    // Propagate unit-interval equalities into multi-var constraints (fast path, lazy alloc).
+    let mut fixed: Vec<Option<i128>> = Vec::new();
     for (id, &(lo, hi)) in bounds.iter().enumerate() {
         if let (Some(a), Some(b)) = (lo, hi) {
             if a == b {
+                if fixed.is_empty() {
+                    fixed.resize(vars.len(), None);
+                }
                 fixed[id] = Some(a);
-                has_fixed = true;
             }
         }
     }
-    if has_fixed {
+    if !fixed.is_empty() {
         for ineq in &mut ineqs {
             if ineq.coeffs.len() <= 1 {
                 continue;
@@ -513,12 +525,15 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
         }
         for (k, v) in bool_pos {
             if !k.starts_with("__smt_") && !k.starts_with("__") {
-                ce.push((k, v.to_string()));
+                ce.push((k.to_string(), v.to_string()));
             }
         }
         return BranchRes::Sat(ce);
     }
 
+    if fixed.is_empty() {
+        fixed.resize(vars.len(), None);
+    }
     run_fourier_motzkin(ineqs, fixed, &vars, bool_pos, approx)
 }
 

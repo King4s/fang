@@ -84,11 +84,11 @@ fn gcd(a: i128, mut b: u128) -> i128 {
     (x as i128).max(1)
 }
 
-pub(crate) fn run_fourier_motzkin(
+pub(crate) fn run_fourier_motzkin<'a>(
     ineqs: Vec<LinearIneq>,
     fixed: Vec<Option<i128>>,
     vars: &VarTable,
-    bool_pos: HashMap<String, bool>,
+    bool_pos: Vec<(&'a str, bool)>,
     approx: bool,
 ) -> BranchRes {
     let num_vars = vars.len();
@@ -320,7 +320,7 @@ pub(crate) fn run_fourier_motzkin(
     }
     for (k, v) in bool_pos {
         if !k.starts_with("__smt_") && !k.starts_with("__") {
-            ce.push((k, v.to_string()));
+            ce.push((k.to_string(), v.to_string()));
         }
     }
     BranchRes::Sat(ce)
