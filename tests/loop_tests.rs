@@ -92,7 +92,7 @@ fn autonomous_loop_stops_early_on_plateau() {
             "--patience",
             "2",
             "--min-speedup",
-            "90",
+            "10000",
             "--history",
             tmp_hist.to_str().unwrap(),
             "--format",
