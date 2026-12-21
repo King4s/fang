@@ -98,6 +98,7 @@ jobs:
             examples/checksum.fg \
             examples/option_search.fg \
             examples/v1_showcase.fg \
+            examples/ai_broker_policy.fg \
             examples/multi_file/src/main.fg; do
             "$FANG" check "$ex" --format json
           done

@@ -7,7 +7,7 @@
 
 **Fang** is a **100% headless, zero-GUI, zero-dependency** verified systems language built for **AI agents** across **Windows, Linux, macOS, and WebAssembly**. Inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle), it lets any AI model or pipeline write, auto-repair, formally prove, certify with SHA-256, and export `.fg` modules to **C, TypeScript, JS/WASM, Python, Go, Rust, or LLM tool schemas**.
 
-> **Versioning:** Fang uses date-and-time CalVer (`YYYY.M.D+HHMM`, e.g., `2026.12.21+0950`).
+> **Versioning:** Fang uses date-and-time CalVer (`YYYY.M.D+HHMM`, e.g., `2026.12.22+0002`).
 
 ## Example
 
@@ -38,10 +38,10 @@ fang bindgen examples/clamp.fg --lang js -o dist/js  # export ES module + .wasm 
 
 Measured by `fang eval` against the locked suite in [`benchmarks/history.jsonl`](benchmarks/history.jsonl):
 
-| Metric | Baseline (`2026.12.21+0314`) | Current (`2026.12.21+0415`) | Change |
+| Metric | Baseline (`2026.12.21+0314`) | Current (`2026.12.21+2343`) | Change |
 |---|---:|---:|---:|
-| Median cold proof time (`cold_prove_us`) | 5,504 us | **3,108 us** | **-43.5%** |
-| Batch throughput (`batch_ops_per_sec`) | 79,491 ops/s | **120,192 ops/s** | **+51.2%** |
+| Median cold proof time (`cold_prove_us`) | 5,504 us | **3,871 us** | **-29.7%** |
+| Batch throughput (`batch_ops_per_sec`) | 79,491 ops/s | **128,700 ops/s** | **+61.9%** |
 | Core proof suite | 20 / 20 | **20 / 20** | Locked |
 | Auto-repair suite | 15 / 15 | **15 / 15** | Locked |
 | Real-world suite | 4 / 4 | **4 / 4** | Locked |
@@ -53,7 +53,7 @@ Measured by `fang eval` against the locked suite in [`benchmarks/history.jsonl`]
 
 ## Verified Real-World Systems Gauntlet
 
-Every stage below is written in `#[total]` Fang, formally verified with `verify_program`, and executed against real inputs in `tests/` (91 tests passing, 0 warnings, 0 soundness bugs):
+Every stage below is written in `#[total]` Fang, formally verified with `verify_program`, and executed against real inputs in `tests/` (97 tests passing, 0 warnings, 0 soundness bugs):
 
 | Stage | Test File | What It Verifies |
 |---:|---|---|
@@ -67,6 +67,11 @@ Every stage below is written in `#[total]` Fang, formally verified with `verify_
 | 8 | [`tests/gauntlet_08_glob.rs`](tests/gauntlet_08_glob.rs) | ReDoS-proof O(P×T) dynamic-programming glob matcher (`*`, `?`, literals, `[bool; 65]`) |
 | 9 | [`tests/gauntlet_09_bindgen_e2e.rs`](tests/gauntlet_09_bindgen_e2e.rs) | End-to-end `fang bindgen` across all 7 targets (compiled/executed in `rustc`, Node.js, Python 3, `gofmt`) |
 | 10 | [`tests/gauntlet_10_fuzz2000.rs`](tests/gauntlet_10_fuzz2000.rs) | 2,000-program deterministic differential soundness fuzzer over 16 language categories (0 bugs) |
+
+### Real-Projects Corpus & AI-Broker Policy Kernel
+
+- [`tests/real_projects_corpus.rs`](tests/real_projects_corpus.rs) — 5 verified end-to-end cores modeled on real Rust systems projects (`const`, `u16`/`i16`, `break`/`continue`, constant mask/shift prover bounds, `&[u8]` FFI, and drop-in zero-warning Rust via `rustc -D warnings`).
+- [`examples/ai_broker_policy.fg`](examples/ai_broker_policy.fg) + [`tests/ai_broker_policy_test.rs`](tests/ai_broker_policy_test.rs) — formally verified AI-broker validation & delivery state-machine kernel (idempotency key validation, self-send/TTL/reply-depth bounds, terminal-state immutability, safe push-target gate, Fletcher-16 checksum) certified with SHA-256 and exported to Rust, C11, Go, and Python `ctypes`.
 
 ## Key Capabilities
 
@@ -86,12 +91,12 @@ Every stage below is written in `#[total]` Fang, formally verified with `verify_
 
 | Flag | Output | Runtime / Target |
 |---|---|---|
-| `--lang c` | `.h` + `.c` | Portable C11 header and implementation |
-| `--lang rust` | `.rs` | Native Rust library source |
+| `--lang c` | `.h` + `.c` | Portable C11 header and implementation (`&[u8]` byte-slices supported) |
+| `--lang rust` | `.rs` | Drop-in zero-warning native Rust library (`rustc -D warnings`) |
 | `--lang ts` | `.wasm` + `.ts` | Typed WebAssembly module |
 | `--lang js` | `.wasm` + `.mjs` + `.d.ts` | ES module for Node, Deno, Bun, browsers, Cloudflare Workers |
-| `--lang python` | `.dll` / `.so` / `.dylib` + `.py` | Native compiled `cdylib` with `ctypes` wrapper |
-| `--lang go` | `.h` + `.c` + `.go` | Go `cgo` wrapper |
+| `--lang python` | `.dll` / `.so` / `.dylib` + `.py` | Native compiled `cdylib` with `ctypes` wrapper (`bytes`/`bytearray` supported) |
+| `--lang go` | `.h` + `.c` + `.go` | Go `cgo` wrapper (`[]byte` supported) |
 | `--lang schema` | `.tools.json` | OpenAI / Anthropic / Gemini / MCP tool schema |
 
 ## Installation & Quick Start
@@ -100,7 +105,14 @@ Prebuilt binaries for Windows x64, Linux x64, and macOS arm64 are published on [
 
 To build from source (requires Rust 1.75+):
 
-### Linux / macOS (`bash`)
+### Linux x64 Prebuilt (Headless Servers, No Rust Required)
+
+```bash
+curl -fsSL https://github.com/King4s/fang/releases/latest/download/fang-linux-x64.tar.gz | tar -xz -C /usr/local/bin fang
+fang --version
+```
+
+### Linux / macOS (`bash`, Build From Source)
 
 ```bash
 git clone https://github.com/King4s/fang.git

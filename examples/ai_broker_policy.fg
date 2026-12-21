@@ -1,0 +1,184 @@
+// Formally verified AI-broker policy & state-machine kernel.
+// Zero dependencies, total functions, bounds-checked byte-slice validation,
+// anti-loop reply-depth enforcement, and tamper-evident certificate ready.
+
+const KEY_MIN_LEN: usize = 8;
+const KEY_MAX_LEN: usize = 128;
+const BODY_MIN_LEN: usize = 1;
+const BODY_MAX_LEN: usize = 65536;
+const TTL_MIN_SECS: u64 = 60;
+const TTL_MAX_SECS: u64 = 604800;
+const MAX_REPLY_DEPTH_LIMIT: u8 = 4;
+const LIST_MAX_LIMIT: usize = 50;
+
+// Delivery states: 0=Accepted, 1=Dispatched, 2=Acknowledged, 3=Cancelled, 4=Expired
+const STATE_ACCEPTED: u8 = 0;
+const STATE_DISPATCHED: u8 = 1;
+const STATE_ACKNOWLEDGED: u8 = 2;
+const STATE_CANCELLED: u8 = 3;
+const STATE_EXPIRED: u8 = 4;
+
+// Returns 0 if valid; 1=too short, 2=too long, 3=invalid non-printable/whitespace byte.
+#[total]
+pub fn validate_idempotency_key(key: &[u8]) -> u8
+    requires { key.len() <= 4096 }
+    ensures { result <= 3 }
+{
+    if key.len() < KEY_MIN_LEN {
+        return 1;
+    }
+    if key.len() > KEY_MAX_LEN {
+        return 2;
+    }
+    let mut i: usize = 0;
+    while i < key.len()
+        invariant { i <= key.len() && key.len() <= KEY_MAX_LEN }
+        decreases { key.len() - i }
+    {
+        let b = key[i];
+        if b < 0x21 || b > 0x7E {
+            return 3;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+// Returns 0 if valid; 1=self-send rejected, 2=body length out of range,
+// 3=TTL out of range, 4=max_reply_depth > 4, 5=reply_depth > max_reply_depth.
+#[total]
+pub fn validate_send_envelope(
+    sender_id: u64,
+    recipient_id: u64,
+    body_len: usize,
+    ttl_secs: u64,
+    reply_depth: u8,
+    max_reply_depth: u8,
+) -> u8
+    ensures { result <= 5 }
+{
+    if sender_id == recipient_id {
+        return 1;
+    }
+    if body_len < BODY_MIN_LEN || body_len > BODY_MAX_LEN {
+        return 2;
+    }
+    if ttl_secs < TTL_MIN_SECS || ttl_secs > TTL_MAX_SECS {
+        return 3;
+    }
+    if max_reply_depth > MAX_REPLY_DEPTH_LIMIT {
+        return 4;
+    }
+    if reply_depth > max_reply_depth {
+        return 5;
+    }
+    0
+}
+
+#[total]
+pub fn clamp_list_limit(requested: usize) -> usize
+    ensures { result >= 1 && result <= LIST_MAX_LIMIT }
+{
+    if requested == 0 {
+        return 1;
+    }
+    if requested > LIST_MAX_LIMIT {
+        return LIST_MAX_LIMIT;
+    }
+    requested
+}
+
+// Computes next reply depth safely; returns 255 when replying would exceed policy limits.
+#[total]
+pub fn next_reply_depth(current_depth: u8, max_depth: u8) -> u8
+    ensures { result <= MAX_REPLY_DEPTH_LIMIT || result == 255 }
+{
+    if max_depth > MAX_REPLY_DEPTH_LIMIT {
+        return 255;
+    }
+    if current_depth >= max_depth {
+        return 255;
+    }
+    current_depth + 1
+}
+
+// Enforces valid delivery lifecycle transitions and terminal-state immutability.
+#[total]
+pub fn can_transition_state(from_state: u8, to_state: u8) -> bool {
+    if from_state == STATE_ACCEPTED {
+        to_state == STATE_DISPATCHED
+            || to_state == STATE_ACKNOWLEDGED
+            || to_state == STATE_CANCELLED
+            || to_state == STATE_EXPIRED
+    } else if from_state == STATE_DISPATCHED {
+        to_state == STATE_ACKNOWLEDGED
+            || to_state == STATE_CANCELLED
+            || to_state == STATE_EXPIRED
+    } else {
+        // Acknowledged (2), Cancelled (3), Expired (4), or unknown states are terminal.
+        false
+    }
+}
+
+// Guarantees interactive conversations are never woken automatically without a valid token.
+#[total]
+pub fn is_safe_push_target(
+    is_autonomous: bool,
+    is_interactive: bool,
+    has_valid_token: bool,
+) -> bool {
+    !is_interactive && is_autonomous && has_valid_token
+}
+
+// Simple Fletcher-16 inspired checksum (overflow-free modulo 255) over broker payloads.
+#[total]
+pub fn broker_frame_checksum(payload: &[u8]) -> u16
+    requires { payload.len() <= 65536 }
+{
+    let mut s1: u32 = 0;
+    let mut s2: u32 = 0;
+    let mut i: usize = 0;
+    while i < payload.len()
+        invariant { i <= payload.len() && payload.len() <= 65536 && s1 < 255 && s2 < 255 }
+        decreases { payload.len() - i }
+    {
+        s1 = (s1 + (payload[i] as u32)) % 255;
+        s2 = (s2 + s1) % 255;
+        i = i + 1;
+    }
+    ((s2 * 256) + s1) as u16
+}
+
+fn main() {
+    let ok_key: [u8; 10] = [107, 101, 121, 45, 48, 48, 48, 49, 50, 51]; // "key-000123"
+    let short_key: [u8; 3] = [97, 98, 99];                               // "abc"
+    let bad_key: [u8; 8] = [107, 101, 121, 32, 48, 48, 48, 49];          // space inside
+    println(validate_idempotency_key(ok_key));
+    println(validate_idempotency_key(short_key));
+    println(validate_idempotency_key(bad_key));
+
+    println(validate_send_envelope(1, 2, 100, 300, 0, 4));
+    println(validate_send_envelope(1, 1, 100, 300, 0, 4));
+    println(validate_send_envelope(1, 2, 0, 300, 0, 4));
+    println(validate_send_envelope(1, 2, 100, 10, 0, 4));
+    println(validate_send_envelope(1, 2, 100, 300, 0, 5));
+    println(validate_send_envelope(1, 2, 100, 300, 3, 2));
+
+    println(clamp_list_limit(0));
+    println(clamp_list_limit(20));
+    println(clamp_list_limit(200));
+
+    println(next_reply_depth(0, 4));
+    println(next_reply_depth(4, 4));
+
+    println(can_transition_state(STATE_ACCEPTED, STATE_DISPATCHED));
+    println(can_transition_state(STATE_DISPATCHED, STATE_ACKNOWLEDGED));
+    println(can_transition_state(STATE_ACKNOWLEDGED, STATE_DISPATCHED));
+    println(can_transition_state(STATE_CANCELLED, STATE_ACCEPTED));
+
+    println(is_safe_push_target(true, false, true));
+    println(is_safe_push_target(true, true, true));
+
+    let msg: [u8; 4] = [65, 66, 67, 68]; // "ABCD"
+    println(broker_frame_checksum(msg));
+}

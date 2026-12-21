@@ -126,15 +126,50 @@ fn emit_rust_bindings(
         .map(|f| f.name.as_str())
         .collect();
     let mut cleaned = String::new();
+    let mut skip_main = false;
+    let mut brace_depth: isize = 0;
     for l in raw.lines() {
-        if l.trim_start().starts_with("#![allow(") {
+        let trimmed = l.trim_start();
+        if trimmed.starts_with("#![allow(") {
             continue;
         }
-        let trimmed = l.trim_start();
+        if skip_main {
+            for ch in l.chars() {
+                if ch == '{' {
+                    brace_depth += 1;
+                } else if ch == '}' {
+                    brace_depth -= 1;
+                }
+            }
+            if brace_depth <= 0 {
+                skip_main = false;
+            }
+            continue;
+        }
+        if !l.starts_with(' ') && trimmed.starts_with("fn main(") {
+            skip_main = true;
+            brace_depth = 0;
+            for ch in l.chars() {
+                if ch == '{' {
+                    brace_depth += 1;
+                } else if ch == '}' {
+                    brace_depth -= 1;
+                }
+            }
+            if brace_depth <= 0 {
+                skip_main = false;
+            }
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("fn ") {
             if test_names.iter().any(|tn| rest.starts_with(&format!("{}(", tn))) {
                 cleaned.push_str("#[cfg(test)]\n#[test]\n");
             }
+            if !l.starts_with(' ') {
+                cleaned.push_str("#[allow(unused_unsafe, unused_parens)]\n");
+            }
+        } else if !l.starts_with(' ') && trimmed.starts_with("pub fn ") {
+            cleaned.push_str("#[allow(unused_unsafe, unused_parens)]\n");
         }
         cleaned.push_str(l);
         cleaned.push('\n');
