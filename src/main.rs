@@ -1,3 +1,4 @@
+mod cli_ai;
 mod cli_cmd;
 
 use std::fs;
@@ -37,9 +38,11 @@ fn main() {
 fn run_cli(args: &[String]) -> i32 {
     match args[0].as_str() {
         "check" => cmd_check(&args[1..]),
-        "repair" => cli_cmd::cmd_repair(&args[1..]),
-        "cert" => cli_cmd::cmd_cert(&args[1..]),
-        "batch" => cli_cmd::cmd_batch(),
+        "repair" => cli_ai::cmd_repair(&args[1..]),
+        "witness" => cli_ai::cmd_witness(&args[1..]),
+        "bench" => cli_ai::cmd_bench(&args[1..]),
+        "cert" => cli_ai::cmd_cert(&args[1..]),
+        "batch" => cli_ai::cmd_batch(),
         "test" => cmd_test(&args[1..]),
         "explain" => cli_cmd::cmd_explain(&args[1..]),
         "build" => cmd_build(&args[1..]),

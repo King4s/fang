@@ -11,12 +11,13 @@
   -> formula.rs + vcgen.rs + vcgen_expr.rs
   -> quant.rs + linear.rs + prover.rs + smtlib.rs
   -> cache.rs            (incremental FNV-1a per-function proof cache)
-  -> repair.rs           (verified contract auto-repair synthesis)
+  -> repair.rs           (verified contract auto-repair v2: multi-round + casts + caller preconditions)
+  -> witness.rs          (executable counterexample replay + #[test] repro generator)
   -> cert.rs             (pure-Rust SHA-256 tamper-evident proof certificates)
   -> json.rs             (JSON reports, counterexamples, fix_hint)
   -> batch.rs            (high-throughput NDJSON stdio batch worker)
   -> lsp.rs              (headless stdio LSP server)
-  -> mcp.rs + mcp_tools.rs (stdio MCP server — 10 tools for any AI)
+  -> mcp.rs + mcp_tools.rs (stdio MCP server — 11 tools for any AI)
   -> backend.rs + backend_expr.rs (RustNativeBackend: Win/Linux/Mac/WASM)
   -> backend_c.rs        (portable C11 backend)
   -> bindgen.rs          (C / TS / JS+WASM / Python / Go / Rust / LLM tool schema)

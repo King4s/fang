@@ -53,6 +53,12 @@ fn gcd(a: i128, mut b: u128) -> i128 {
     (x as i128).max(1)
 }
 
+enum NonlinOp {
+    Mul(String, Term, Term),
+    DivConst(String, Term, i128),
+    ModConst(String, Term, i128),
+}
+
 #[derive(Default)]
 struct LinExpr {
     coeffs: BTreeMap<String, i128>,
@@ -65,7 +71,7 @@ impl LinExpr {
         term: &Term,
         scale: i128,
         approx: &mut bool,
-        nonlin_muls: &mut Vec<(String, Term, Term)>,
+        nonlin_ops: &mut Vec<NonlinOp>,
     ) -> bool {
         match term {
             Term::Int(n) => {
@@ -79,38 +85,58 @@ impl LinExpr {
             }
             Term::Var(v) => self.add_var(v.clone(), scale),
             Term::Add(a, b) => {
-                self.add_term(a, scale, approx, nonlin_muls)
-                    && self.add_term(b, scale, approx, nonlin_muls)
+                self.add_term(a, scale, approx, nonlin_ops)
+                    && self.add_term(b, scale, approx, nonlin_ops)
             }
             Term::Sub(a, b) => {
                 let Some(neg) = scale.checked_neg() else {
                     return false;
                 };
-                self.add_term(a, scale, approx, nonlin_muls)
-                    && self.add_term(b, neg, approx, nonlin_muls)
+                self.add_term(a, scale, approx, nonlin_ops)
+                    && self.add_term(b, neg, approx, nonlin_ops)
             }
             Term::Neg(a) => {
                 let Some(neg) = scale.checked_neg() else {
                     return false;
                 };
-                self.add_term(a, neg, approx, nonlin_muls)
+                self.add_term(a, neg, approx, nonlin_ops)
             }
             Term::Mul(a, b) => {
                 if let Term::Int(k) = **a {
                     let Some(s) = scale.checked_mul(k) else {
                         return false;
                     };
-                    return self.add_term(b, s, approx, nonlin_muls);
+                    return self.add_term(b, s, approx, nonlin_ops);
                 }
                 if let Term::Int(k) = **b {
                     let Some(s) = scale.checked_mul(k) else {
                         return false;
                     };
-                    return self.add_term(a, s, approx, nonlin_muls);
+                    return self.add_term(a, s, approx, nonlin_ops);
                 }
                 *approx = true;
                 let key = term.to_string();
-                nonlin_muls.push((key.clone(), (**a).clone(), (**b).clone()));
+                nonlin_ops.push(NonlinOp::Mul(key.clone(), (**a).clone(), (**b).clone()));
+                self.add_var(key, scale)
+            }
+            Term::Div(a, b) => {
+                *approx = true;
+                let key = term.to_string();
+                if let Term::Int(k) = **b {
+                    if k > 0 {
+                        nonlin_ops.push(NonlinOp::DivConst(key.clone(), (**a).clone(), k));
+                    }
+                }
+                self.add_var(key, scale)
+            }
+            Term::Mod(a, b) => {
+                *approx = true;
+                let key = term.to_string();
+                if let Term::Int(k) = **b {
+                    if k > 0 {
+                        nonlin_ops.push(NonlinOp::ModConst(key.clone(), (**a).clone(), k));
+                    }
+                }
                 self.add_var(key, scale)
             }
             other => self.add_var(other.to_string(), scale),
@@ -136,10 +162,10 @@ fn make_ineq(
     b: &Term,
     strict_offset: i128,
     approx: &mut bool,
-    nonlin_muls: &mut Vec<(String, Term, Term)>,
+    nonlin_ops: &mut Vec<NonlinOp>,
 ) -> Option<LinearIneq> {
     let mut expr = LinExpr::default();
-    if !expr.add_term(a, 1, approx, nonlin_muls) || !expr.add_term(b, -1, approx, nonlin_muls) {
+    if !expr.add_term(a, 1, approx, nonlin_ops) || !expr.add_term(b, -1, approx, nonlin_ops) {
         return None;
     }
     let rhs = strict_offset.checked_sub(expr.constant)?;
@@ -189,7 +215,7 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
     let mut bool_pos: HashMap<String, bool> = HashMap::new();
     let mut ineqs: Vec<LinearIneq> = Vec::new();
     let mut approx = initial_approx;
-    let mut nonlin_muls: Vec<(String, Term, Term)> = Vec::new();
+    let mut nonlin_ops: Vec<NonlinOp> = Vec::new();
 
     for lit in lits {
         match lit {
@@ -215,26 +241,26 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
                     approx = true;
                 }
             }
-            Formula::Le(a, b) => match make_ineq(a, b, 0, &mut approx, &mut nonlin_muls) {
+            Formula::Le(a, b) => match make_ineq(a, b, 0, &mut approx, &mut nonlin_ops) {
                 Some(i) => ineqs.push(i),
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
-            Formula::Lt(a, b) => match make_ineq(a, b, -1, &mut approx, &mut nonlin_muls) {
+            Formula::Lt(a, b) => match make_ineq(a, b, -1, &mut approx, &mut nonlin_ops) {
                 Some(i) => ineqs.push(i),
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
-            Formula::Ge(a, b) => match make_ineq(b, a, 0, &mut approx, &mut nonlin_muls) {
+            Formula::Ge(a, b) => match make_ineq(b, a, 0, &mut approx, &mut nonlin_ops) {
                 Some(i) => ineqs.push(i),
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
-            Formula::Gt(a, b) => match make_ineq(b, a, -1, &mut approx, &mut nonlin_muls) {
+            Formula::Gt(a, b) => match make_ineq(b, a, -1, &mut approx, &mut nonlin_ops) {
                 Some(i) => ineqs.push(i),
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
             Formula::Eq(a, b) => {
                 match (
-                    make_ineq(a, b, 0, &mut approx, &mut nonlin_muls),
-                    make_ineq(b, a, 0, &mut approx, &mut nonlin_muls),
+                    make_ineq(a, b, 0, &mut approx, &mut nonlin_ops),
+                    make_ineq(b, a, 0, &mut approx, &mut nonlin_ops),
                 ) {
                     (Some(i1), Some(i2)) => {
                         ineqs.push(i1);
@@ -278,8 +304,8 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
                         let t1 = Term::Var(format!("{}[{}]", a1, i1));
                         let t2 = Term::Var(format!("{}[{}]", a2, i2));
                         if let (Some(q1), Some(q2)) = (
-                            make_ineq(&t1, &t2, 0, &mut approx, &mut nonlin_muls),
-                            make_ineq(&t2, &t1, 0, &mut approx, &mut nonlin_muls),
+                            make_ineq(&t1, &t2, 0, &mut approx, &mut nonlin_ops),
+                            make_ineq(&t2, &t1, 0, &mut approx, &mut nonlin_ops),
                         ) {
                             ineqs.push(q1);
                             ineqs.push(q2);
@@ -317,33 +343,79 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
         }
     }
 
-    // Sound interval bounds for non-linear multiplications `a * b`
-    if !nonlin_muls.is_empty() {
-        for (prod_key, a_term, b_term) in nonlin_muls {
-            let (la, ha) = eval_interval(&a_term, &bounds);
-            let (lb, hb) = eval_interval(&b_term, &bounds);
-            if let (Some(la), Some(ha), Some(lb), Some(hb)) = (la, ha, lb, hb) {
-                if let (Some(c1), Some(c2), Some(c3), Some(c4)) = (
-                    la.checked_mul(lb),
-                    la.checked_mul(hb),
-                    ha.checked_mul(lb),
-                    ha.checked_mul(hb),
-                ) {
-                    let min_p = c1.min(c2).min(c3).min(c4);
-                    let max_p = c1.max(c2).max(c3).max(c4);
-                    let mut lo_c = BTreeMap::new();
-                    lo_c.insert(prod_key.clone(), -1);
-                    if let Some(neg_min) = min_p.checked_neg() {
-                        ineqs.push(LinearIneq { coeffs: lo_c, rhs: neg_min });
+    // Sound interval bounds for non-linear `*`, `/ k`, and `% k` (`k > 0`)
+    if !nonlin_ops.is_empty() {
+        for op in nonlin_ops {
+            match op {
+                NonlinOp::Mul(prod_key, a_term, b_term) => {
+                    let (la, ha) = eval_interval(&a_term, &bounds);
+                    let (lb, hb) = eval_interval(&b_term, &bounds);
+                    if let (Some(la), Some(ha), Some(lb), Some(hb)) = (la, ha, lb, hb) {
+                        if let (Some(c1), Some(c2), Some(c3), Some(c4)) = (
+                            la.checked_mul(lb),
+                            la.checked_mul(hb),
+                            ha.checked_mul(lb),
+                            ha.checked_mul(hb),
+                        ) {
+                            let min_p = c1.min(c2).min(c3).min(c4);
+                            let max_p = c1.max(c2).max(c3).max(c4);
+                            let mut lo_c = BTreeMap::new();
+                            lo_c.insert(prod_key.clone(), -1);
+                            if let Some(neg_min) = min_p.checked_neg() {
+                                ineqs.push(LinearIneq { coeffs: lo_c, rhs: neg_min });
+                            }
+                            let mut hi_c = BTreeMap::new();
+                            hi_c.insert(prod_key, 1);
+                            ineqs.push(LinearIneq { coeffs: hi_c, rhs: max_p });
+                        }
+                    } else if la.is_some_and(|x| x >= 0) && lb.is_some_and(|y| y >= 0) {
+                        let mut lo_c = BTreeMap::new();
+                        lo_c.insert(prod_key, -1);
+                        ineqs.push(LinearIneq { coeffs: lo_c, rhs: 0 });
                     }
-                    let mut hi_c = BTreeMap::new();
-                    hi_c.insert(prod_key, 1);
-                    ineqs.push(LinearIneq { coeffs: hi_c, rhs: max_p });
                 }
-            } else if la.is_some_and(|x| x >= 0) && lb.is_some_and(|y| y >= 0) {
-                let mut lo_c = BTreeMap::new();
-                lo_c.insert(prod_key, -1);
-                ineqs.push(LinearIneq { coeffs: lo_c, rhs: 0 });
+                NonlinOp::DivConst(key, a_term, k) => {
+                    let (la, ha) = eval_interval(&a_term, &bounds);
+                    if let Some(l) = la {
+                        if let Some(q) = l.checked_div(k).and_then(|v| v.checked_neg()) {
+                            let mut lo_c = BTreeMap::new();
+                            lo_c.insert(key.clone(), -1);
+                            ineqs.push(LinearIneq { coeffs: lo_c, rhs: q });
+                        }
+                    }
+                    if let Some(h) = ha {
+                        if let Some(q) = h.checked_div(k) {
+                            let mut hi_c = BTreeMap::new();
+                            hi_c.insert(key, 1);
+                            ineqs.push(LinearIneq { coeffs: hi_c, rhs: q });
+                        }
+                    }
+                }
+                NonlinOp::ModConst(key, a_term, k) => {
+                    let (la, ha) = eval_interval(&a_term, &bounds);
+                    let km1 = k - 1;
+                    if la.is_some_and(|l| l >= 0) {
+                        let mut lo_c = BTreeMap::new();
+                        lo_c.insert(key.clone(), -1);
+                        ineqs.push(LinearIneq { coeffs: lo_c, rhs: 0 });
+                        let upper = match ha {
+                            Some(h) if h < km1 => h,
+                            _ => km1,
+                        };
+                        let mut hi_c = BTreeMap::new();
+                        hi_c.insert(key, 1);
+                        ineqs.push(LinearIneq { coeffs: hi_c, rhs: upper });
+                    } else if let Some(neg_km1) = km1.checked_neg() {
+                        if let Some(rhs_lo) = neg_km1.checked_neg() {
+                            let mut lo_c = BTreeMap::new();
+                            lo_c.insert(key.clone(), -1);
+                            ineqs.push(LinearIneq { coeffs: lo_c, rhs: rhs_lo });
+                        }
+                        let mut hi_c = BTreeMap::new();
+                        hi_c.insert(key, 1);
+                        ineqs.push(LinearIneq { coeffs: hi_c, rhs: km1 });
+                    }
+                }
             }
         }
     }

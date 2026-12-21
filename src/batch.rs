@@ -51,6 +51,7 @@ fn handle_batch_line(line: &str) -> JsonValue {
         "ping" => (true, JsonValue::obj(vec![("pong", JsonValue::Bool(true))])),
         "check" => op_check(&req, solver),
         "repair" => op_repair(&req, solver),
+        "witness" => op_witness(&req, solver),
         "test" => op_test(&req, solver),
         "run" => op_run(&req, solver),
         "explain" => op_explain(&req, solver),
@@ -225,6 +226,34 @@ fn op_explain(req: &JsonValue, solver: SolverMode) -> (bool, JsonValue) {
             ("functions", JsonValue::Array(fns)),
         ]),
     )
+}
+
+fn op_witness(req: &JsonValue, solver: SolverMode) -> (bool, JsonValue) {
+    let src = if let Some(s) = req.get("source").and_then(|v| v.as_str()) {
+        s.to_string()
+    } else if let Some(f) = req.get("file").and_then(|v| v.as_str()) {
+        match std::fs::read_to_string(f) {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    false,
+                    JsonValue::obj(vec![("error", JsonValue::Str(e.to_string()))]),
+                );
+            }
+        }
+    } else {
+        return (
+            false,
+            JsonValue::obj(vec![("error", JsonValue::Str("provide 'source' or 'file'".into()))]),
+        );
+    };
+    match crate::witness::generate_witnesses(&src, solver) {
+        Ok(entries) => (true, crate::witness::witnesses_to_json(&entries)),
+        Err(diags) => {
+            let files = vec![("<source>".to_string(), src)];
+            (false, diags_to_json(&files, &diags))
+        }
+    }
 }
 
 fn op_cert(req: &JsonValue, solver: SolverMode) -> (bool, JsonValue) {

@@ -6,6 +6,9 @@ pub fn lookup(path: &str) -> Option<&'static str> {
         "std/option.fg" => Some(STD_OPTION),
         "std/slice.fg" => Some(STD_SLICE),
         "std/io.fg" => Some(STD_IO),
+        "std/bits.fg" => Some(STD_BITS),
+        "std/search.fg" => Some(STD_SEARCH),
+        "std/stats.fg" => Some(STD_STATS),
         _ => None,
     }
 }
@@ -17,6 +20,9 @@ pub fn list_modules() -> &'static [&'static str] {
         "std/option.fg",
         "std/slice.fg",
         "std/io.fg",
+        "std/bits.fg",
+        "std/search.fg",
+        "std/stats.fg",
     ]
 }
 
@@ -144,5 +150,157 @@ const STD_IO: &str = r#"// Safe I/O wrappers (Fang std/io.fg)
 //   fs_write(path: &str, data: &str) -> bool
 pub fn save_text(path: &str, content: &str) -> bool {
     fs_write(path, content)
+}
+"#;
+
+const STD_BITS: &str = r#"// Verified bit-manipulation helpers (Fang std/bits.fg)
+#[total]
+pub fn mask_u64(bits: u64) -> u64
+    requires { bits < 64 }
+{
+    (1 as u64) << bits
+}
+
+#[total]
+pub fn get_bit_u64(x: u64, bit: u64) -> bool
+    requires { bit < 64 }
+{
+    ((x >> bit) & 1) != 0
+}
+
+#[total]
+pub fn set_bit_u64(x: u64, bit: u64) -> u64
+    requires { bit < 64 }
+{
+    x | ((1 as u64) << bit)
+}
+
+#[total]
+pub fn clear_bit_u64(x: u64, bit: u64) -> u64
+    requires { bit < 64 }
+{
+    x & (((1 as u64) << bit) ^ 18446744073709551615)
+}
+
+#[total]
+pub fn is_power_of_two_u64(x: u64) -> bool {
+    if x == 0 {
+        return false;
+    }
+    (x & (x - 1)) == 0
+}
+"#;
+
+const STD_SEARCH: &str = r#"// Verified slice search helpers (Fang std/search.fg)
+#[total]
+pub fn find_i64(buf: &[i64], target: i64) -> usize
+    ensures { result <= buf.len() }
+{
+    let mut i: usize = 0;
+    while i < buf.len()
+        invariant { i <= buf.len() }
+        decreases { buf.len() - i }
+    {
+        if buf[i] == target {
+            return i;
+        }
+        i = i + 1;
+    }
+    buf.len()
+}
+
+#[total]
+pub fn count_eq_i64(buf: &[i64], target: i64) -> usize
+    ensures { result <= buf.len() }
+{
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < buf.len()
+        invariant { i <= buf.len() && count <= i }
+        decreases { buf.len() - i }
+    {
+        if buf[i] == target {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    count
+}
+
+#[total]
+pub fn binary_search_i64(buf: &[i64], target: i64) -> i64
+    requires { buf.len() <= 1000000 }
+    ensures { result >= -1 }
+{
+    let mut lo: usize = 0;
+    let mut hi: usize = buf.len();
+    while lo < hi
+        invariant { lo <= hi && hi <= buf.len() }
+        decreases { hi - lo }
+    {
+        let mid = lo + (hi - lo) / 2;
+        if buf[mid] == target {
+            return mid as i64;
+        } else if buf[mid] < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    -1
+}
+"#;
+
+const STD_STATS: &str = r#"// Verified slice statistics & normalization (Fang std/stats.fg)
+#[total]
+pub fn slice_min_i64(buf: &[i64]) -> i64
+    requires { buf.len() > 0 }
+{
+    let mut best = buf[0];
+    let mut i: usize = 1;
+    while i < buf.len()
+        invariant { i >= 1 && i <= buf.len() }
+        decreases { buf.len() - i }
+    {
+        if buf[i] < best {
+            best = buf[i];
+        }
+        i = i + 1;
+    }
+    best
+}
+
+#[total]
+pub fn slice_max_i64(buf: &[i64]) -> i64
+    requires { buf.len() > 0 }
+{
+    let mut best = buf[0];
+    let mut i: usize = 1;
+    while i < buf.len()
+        invariant { i >= 1 && i <= buf.len() }
+        decreases { buf.len() - i }
+    {
+        if buf[i] > best {
+            best = buf[i];
+        }
+        i = i + 1;
+    }
+    best
+}
+
+#[total]
+pub fn slice_clamp_all(buf: &mut [i64], lo: i64, hi: i64)
+    requires { lo <= hi }
+    ensures { forall k in 0..buf.len() { lo <= buf[k] && buf[k] <= hi } }
+{
+    for i in 0..buf.len()
+        invariant { forall k in 0..i { lo <= buf[k] && buf[k] <= hi } }
+    {
+        if buf[i] < lo {
+            buf[i] = lo;
+        } else if buf[i] > hi {
+            buf[i] = hi;
+        }
+    }
 }
 "#;

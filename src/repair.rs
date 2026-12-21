@@ -28,10 +28,10 @@ pub struct RepairResult {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Automatically synthesize minimal `requires { ... }` preconditions for failing VCs,
-/// splice them into source code, and re-verify that the repaired program proves cleanly.
+/// Automatically synthesize minimal `requires { ... }` preconditions for failing VCs
+/// (iteratively up to 3 rounds), splice them into source code, and re-verify cleanly.
 pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
-    let checked = match check_source(source) {
+    let initial_checked = match check_source(source) {
         Ok(c) => c,
         Err(diags) => {
             return RepairResult {
@@ -49,8 +49,8 @@ pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
         }
     };
 
-    let before = verify_program(&checked, solver);
-    if before.is_ok() {
+    let initial_report = verify_program(&initial_checked, solver);
+    if initial_report.is_ok() {
         return RepairResult {
             repaired: true,
             already_verified: true,
@@ -58,103 +58,119 @@ pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
             patches: Vec::new(),
             before_failed: 0,
             before_unknown: 0,
-            after_proved: before.proved,
+            after_proved: initial_report.proved,
             after_failed: 0,
             after_unknown: 0,
             diagnostics: Vec::new(),
         };
     }
 
-    let mut per_fn: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for failure in &before.failures {
-        let vc = &failure.vc;
-        let Some(func) = checked.fn_map.get(&vc.function) else {
-            continue;
-        };
-        let params: BTreeMap<&str, &Type> = func
-            .params
-            .iter()
-            .map(|p| (p.name.as_str(), &p.ty))
-            .collect();
-        let reqs = synthesize_for_vc(&checked, func, &params, vc);
-        if !reqs.is_empty() {
-            let entry = per_fn.entry(func.name.clone()).or_default();
-            for r in reqs {
-                entry.insert(r);
+    let mut cur_src = source.to_string();
+    let mut cur_checked = initial_checked;
+    let mut cur_report = initial_report.clone();
+    let mut all_patches: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for _round in 0..3 {
+        if cur_report.is_ok() {
+            break;
+        }
+        let mut per_fn: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for failure in &cur_report.failures {
+            let vc = &failure.vc;
+            let Some(func) = cur_checked.fn_map.get(&vc.function) else {
+                continue;
+            };
+            let params: BTreeMap<&str, &Type> = func
+                .params
+                .iter()
+                .map(|p| (p.name.as_str(), &p.ty))
+                .collect();
+            let reqs = synthesize_for_vc(&cur_checked, func, &params, vc);
+            if !reqs.is_empty() {
+                let entry = per_fn.entry(func.name.clone()).or_default();
+                let seen = all_patches.get(&func.name);
+                for r in reqs {
+                    if !seen.is_some_and(|s| s.contains(&r)) {
+                        entry.insert(r);
+                    }
+                }
+            }
+        }
+        per_fn.retain(|_, v| !v.is_empty());
+        if per_fn.is_empty() {
+            break;
+        }
+
+        let mut edits: Vec<(usize, String)> = Vec::new();
+        for (fname, clauses) in &per_fn {
+            let Some(func) = cur_checked.fn_map.get(fname) else {
+                continue;
+            };
+            let Some(insert_at) = find_fn_body_brace_offset(&cur_src, func.span) else {
+                continue;
+            };
+            let list: Vec<String> = clauses.iter().cloned().collect();
+            let snippet = format!("requires {{ {} }}\n", list.join(" && "));
+            edits.push((insert_at, snippet));
+            let acc = all_patches.entry(fname.clone()).or_default();
+            for c in list {
+                acc.insert(c);
+            }
+        }
+        if edits.is_empty() {
+            break;
+        }
+        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        for (offset, text) in edits {
+            cur_src.insert_str(offset, &text);
+        }
+
+        match check_source(&cur_src) {
+            Ok(c) => {
+                cur_report = verify_program(&c, solver);
+                cur_checked = c;
+            }
+            Err(diags) => {
+                let patches = all_patches
+                    .into_iter()
+                    .map(|(function, s)| RepairPatch {
+                        function,
+                        added_requires: s.into_iter().collect(),
+                    })
+                    .collect();
+                return RepairResult {
+                    repaired: false,
+                    already_verified: false,
+                    patched_source: cur_src,
+                    patches,
+                    before_failed: initial_report.failed,
+                    before_unknown: initial_report.unknown,
+                    after_proved: 0,
+                    after_failed: initial_report.failed,
+                    after_unknown: initial_report.unknown,
+                    diagnostics: diags,
+                };
             }
         }
     }
 
-    if per_fn.is_empty() {
-        return RepairResult {
-            repaired: false,
-            already_verified: false,
-            patched_source: source.to_string(),
-            patches: Vec::new(),
-            before_failed: before.failed,
-            before_unknown: before.unknown,
-            after_proved: before.proved,
-            after_failed: before.failed,
-            after_unknown: before.unknown,
-            diagnostics: Vec::new(),
-        };
-    }
-
-    // Collect (byte_offset, insert_text) and apply in reverse byte order so offsets stay exact.
-    let mut edits: Vec<(usize, String)> = Vec::new();
-    let mut patches = Vec::new();
-    for (fname, clauses) in per_fn {
-        let Some(func) = checked.fn_map.get(&fname) else {
-            continue;
-        };
-        let Some(insert_at) = find_fn_body_brace_offset(source, func.span) else {
-            continue;
-        };
-        let list: Vec<String> = clauses.into_iter().collect();
-        let snippet = format!("requires {{ {} }}\n", list.join(" && "));
-        edits.push((insert_at, snippet));
-        patches.push(RepairPatch {
-            function: fname,
-            added_requires: list,
-        });
-    }
-
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut patched = source.to_string();
-    for (offset, text) in edits {
-        patched.insert_str(offset, &text);
-    }
-
-    let (after_checked, diags) = match check_source(&patched) {
-        Ok(c) => (Some(c), Vec::new()),
-        Err(d) => (None, d),
-    };
-    let Some(after_checked) = after_checked else {
-        return RepairResult {
-            repaired: false,
-            already_verified: false,
-            patched_source: patched,
-            patches,
-            before_failed: before.failed,
-            before_unknown: before.unknown,
-            after_proved: 0,
-            after_failed: before.failed,
-            after_unknown: before.unknown,
-            diagnostics: diags,
-        };
-    };
-
-    let after = verify_program(&after_checked, solver);
+    let patches = all_patches
+        .into_iter()
+        .map(|(function, s)| RepairPatch {
+            function,
+            added_requires: s.into_iter().collect(),
+        })
+        .collect();
     RepairResult {
-        repaired: after.is_ok(),
+        repaired: cur_report.is_ok(),
         already_verified: false,
-        patched_source: patched,
+        patched_source: cur_src,
         patches,
-        before_failed: before.failed,
-        before_unknown: before.unknown,
-        after_proved: after.proved,
-        after_failed: after.failed,
-        after_unknown: after.unknown,
+        before_failed: initial_report.failed,
+        before_unknown: initial_report.unknown,
+        after_proved: cur_report.proved,
+        after_failed: cur_report.failed,
+        after_unknown: cur_report.unknown,
         diagnostics: Vec::new(),
     }
 }
@@ -199,7 +215,12 @@ fn synthesize_for_vc(
         VcKind::DivByZero => matches!(e.kind, ExprKind::Binary(BinOp::Div | BinOp::Mod, _, _)),
         VcKind::BoundsCheck => matches!(e.kind, ExprKind::Index { .. }),
         VcKind::ShiftBounds => matches!(e.kind, ExprKind::Binary(BinOp::Shl | BinOp::Shr, _, _)),
-        VcKind::Overflow => matches!(e.kind, ExprKind::Binary(_, _, _) | ExprKind::Unary(UnOp::Neg, _)),
+        VcKind::Overflow => {
+            matches!(
+                e.kind,
+                ExprKind::Binary(_, _, _) | ExprKind::Unary(UnOp::Neg, _) | ExprKind::Cast { .. }
+            )
+        }
         VcKind::Assertion if want_sqrt => {
             matches!(&e.kind, ExprKind::Call { callee, .. } if callee == "sqrt_f64")
         }
@@ -291,9 +312,22 @@ fn synthesize_for_vc(
                     }
                     (ExprKind::IntLit(k), ExprKind::Var(b))
                         if params.contains_key(b.as_str())
-                            && matches!(op, BinOp::Add | BinOp::Mul) =>
+                            && matches!(op, BinOp::Add | BinOp::Mul | BinOp::Sub) =>
                     {
-                        push_const_overflow_guard(&mut out, *op, b, *k, ty, lo, hi);
+                        if *op == BinOp::Sub {
+                            if ty.is_unsigned() && *k >= 0 {
+                                out.push(format!("{} <= {}", b, k));
+                            } else if ty.is_signed() {
+                                if let Some(l) = k.checked_sub(hi) {
+                                    out.push(format!("{} >= {}", b, l.max(lo + 1)));
+                                }
+                                if let Some(u) = k.checked_sub(lo) {
+                                    out.push(format!("{} <= {}", b, u.min(hi)));
+                                }
+                            }
+                        } else {
+                            push_const_overflow_guard(&mut out, *op, b, *k, ty, lo, hi);
+                        }
                     }
                     (ExprKind::Var(a), ExprKind::Var(b))
                         if params.contains_key(a.as_str()) && params.contains_key(b.as_str()) =>
@@ -303,8 +337,29 @@ fn synthesize_for_vc(
                     _ => {}
                 }
             }
+            ExprKind::Cast { expr: inner, ty: target } => {
+                if let ExprKind::Var(v) = &inner.kind {
+                    if let (Some(src_ty), Some((tlo, thi))) =
+                        (params.get(v.as_str()), target.int_bounds())
+                    {
+                        if let Some((slo, shi)) = src_ty.int_bounds() {
+                            if tlo > slo {
+                                out.push(format!("{} >= {}", v, tlo));
+                            }
+                            if thi < shi {
+                                out.push(format!("{} <= {}", v, thi));
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         },
+        VcKind::Precondition => {
+            if let Some(s) = formula_to_fang_expr(&vc.goal, params) {
+                out.push(s);
+            }
+        }
         VcKind::Assertion if vc.description.contains("sqrt_f64") => {
             if let ExprKind::Call { callee, args } = &expr.kind {
                 if callee == "sqrt_f64" {
@@ -400,6 +455,63 @@ fn isqrt_u128(n: u128) -> u128 {
             return x;
         }
         x = next;
+    }
+}
+
+fn formula_to_fang_expr(
+    f: &crate::formula::Formula,
+    params: &BTreeMap<&str, &Type>,
+) -> Option<String> {
+    use crate::formula::{Formula, Term};
+    let term_s = |t: &Term| -> Option<String> { term_to_fang_expr(t, params) };
+    match f {
+        Formula::Bool(b) => Some(b.to_string()),
+        Formula::Atom(a) if params.contains_key(a.as_str()) => Some(a.clone()),
+        Formula::Eq(a, b) => Some(format!("{} == {}", term_s(a)?, term_s(b)?)),
+        Formula::Ne(a, b) => Some(format!("{} != {}", term_s(a)?, term_s(b)?)),
+        Formula::Lt(a, b) => Some(format!("{} < {}", term_s(a)?, term_s(b)?)),
+        Formula::Le(a, b) => Some(format!("{} <= {}", term_s(a)?, term_s(b)?)),
+        Formula::Gt(a, b) => Some(format!("{} > {}", term_s(a)?, term_s(b)?)),
+        Formula::Ge(a, b) => Some(format!("{} >= {}", term_s(a)?, term_s(b)?)),
+        Formula::Not(a) => Some(format!("!({})", formula_to_fang_expr(a, params)?)),
+        Formula::And(vs) => {
+            let parts: Option<Vec<String>> =
+                vs.iter().map(|v| formula_to_fang_expr(v, params)).collect();
+            Some(parts?.join(" && "))
+        }
+        Formula::Or(vs) => {
+            let parts: Option<Vec<String>> =
+                vs.iter().map(|v| formula_to_fang_expr(v, params)).collect();
+            Some(format!("({})", parts?.join(" || ")))
+        }
+        _ => None,
+    }
+}
+
+fn term_to_fang_expr(
+    t: &crate::formula::Term,
+    params: &BTreeMap<&str, &Type>,
+) -> Option<String> {
+    use crate::formula::Term;
+    match t {
+        Term::Int(n) => Some(n.to_string()),
+        Term::Neg(inner) => match inner.as_ref() {
+            Term::Int(n) => Some(format!("-{}", n)),
+            other => Some(format!("(-{})", term_to_fang_expr(other, params)?)),
+        },
+        Term::Var(v) if params.contains_key(v.as_str()) => Some(v.clone()),
+        Term::Len(inner) => Some(format!("{}.len()", term_to_fang_expr(inner, params)?)),
+        Term::Add(a, b) => Some(format!(
+            "({} + {})",
+            term_to_fang_expr(a, params)?,
+            term_to_fang_expr(b, params)?
+        )),
+        Term::Sub(a, b) => Some(format!(
+            "({} - {})",
+            term_to_fang_expr(a, params)?,
+            term_to_fang_expr(b, params)?
+        )),
+        _ => None,
     }
 }
 

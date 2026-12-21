@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::interp;
 use crate::json::{diags_to_json, parse_json, report_to_json, JsonValue};
 use crate::loader::load_program_from_file;
-use crate::mcp_tools::{call_bindgen, call_build, call_cert, call_repair};
+use crate::mcp_tools::{call_bindgen, call_build, call_cert, call_repair, call_witness};
 use crate::prover::SolverMode;
 use crate::{check_source, typecheck, verify_program};
 
@@ -202,6 +202,11 @@ fn tools_list() -> JsonValue {
                 ("inputSchema", schema_check.clone()),
             ]),
             JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_witness".into())),
+                ("description", JsonValue::Str("Replay refuted counterexamples in the interpreter to confirm runtime crashes and generate #[test] regression functions.".into())),
+                ("inputSchema", schema_check.clone()),
+            ]),
+            JsonValue::obj(vec![
                 ("name", JsonValue::Str("fang_cert".into())),
                 ("description", JsonValue::Str("Verify Fang (.fg) code and emit a tamper-evident SHA-256 proof certificate (fang.proof-certificate/v1).".into())),
                 ("inputSchema", schema_check),
@@ -251,6 +256,7 @@ fn handle_tool_call(id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
         "fang_stdlib_docs" => call_stdlib_docs(args),
         "fang_build" => call_build(args, solver),
         "fang_repair" => call_repair(args, solver),
+        "fang_witness" => call_witness(args, solver),
         "fang_cert" => call_cert(args, solver),
         "fang_bindgen" => call_bindgen(args, solver),
         _ => return jsonrpc_error(id, -32602, &format!("unknown tool: {}", name)),

@@ -103,6 +103,42 @@ pub(crate) fn call_repair(args: Option<&JsonValue>, solver: SolverMode) -> JsonV
     tool_result(crate::repair::repair_result_to_json(&src, &res).to_json(), !ok)
 }
 
+pub(crate) fn call_witness(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
+    let src = if let Some(s) = args.and_then(|a| a.get("source")).and_then(|v| v.as_str()) {
+        s.to_string()
+    } else if let Some(f) = args.and_then(|a| a.get("file")).and_then(|v| v.as_str()) {
+        match std::fs::read_to_string(f) {
+            Ok(c) => c,
+            Err(e) => {
+                return tool_result(
+                    JsonValue::obj(vec![
+                        ("ok", JsonValue::Bool(false)),
+                        ("error", JsonValue::Str(e.to_string())),
+                    ])
+                    .to_json(),
+                    true,
+                );
+            }
+        }
+    } else {
+        return tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("provide either 'source' or 'file'".into())),
+            ])
+            .to_json(),
+            true,
+        );
+    };
+    match crate::witness::generate_witnesses(&src, solver) {
+        Ok(entries) => tool_result(crate::witness::witnesses_to_json(&entries).to_json(), false),
+        Err(diags) => {
+            let files = vec![("<source>".to_string(), src)];
+            tool_result(crate::json::diags_to_json(&files, &diags).to_json(), true)
+        }
+    }
+}
+
 pub(crate) fn call_cert(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
     let (files, checked) = match load_from_args(args) {
         Ok(x) => x,

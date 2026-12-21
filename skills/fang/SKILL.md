@@ -12,6 +12,8 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang agent-setup [dir]` (drops `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `skills/fang/SKILL.md` into any project)
 - `fang check [file.fg] --cache --format json`
 - `fang repair <file.fg> [--apply] --format json`
+- `fang witness <file.fg> --format json`
+- `fang bench [file.fg] --format json`
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
 - `fang batch` (high-throughput NDJSON stdio worker)
 - `fang test [file.fg] --format json`
@@ -20,11 +22,11 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang build <file.fg> --backend c --emit-c`
 - `fang doctor`
 - `fang lsp` (headless stdio LSP server)
-- `fang mcp` (10 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_cert`, `fang_bindgen`)
+- `fang mcp` (11 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`)
 
 ## Language & Verification Features
 
 - Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)
-- Embedded stdlib: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`
+- Embedded stdlib (8 modules): `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`
 - Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)
 - Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift bounds, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection

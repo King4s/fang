@@ -10,7 +10,9 @@
 
 - Drop universal AI configs into any project: `fang agent-setup [dir]` (generates `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `skills/fang/SKILL.md`)
 - Verify (incremental JSON + `fix_hint`): `fang check [file.fg] --cache --format json`
-- Auto-repair missing preconditions: `fang repair <file.fg> [--apply] --format json`
+- Auto-repair missing preconditions (v2 iterative + casts + caller preconditions): `fang repair <file.fg> [--apply] --format json`
+- Executable counterexample witnesses + `#[test]` repros: `fang witness <file.fg> --format json`
+- Performance benchmark: `fang bench [file.fg] --format json`
 - Proof certificate (SHA-256): `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
 - NDJSON batch worker (stdio): `fang batch`
 - Verify + run `#[test]`: `fang test [file.fg] --format json`
@@ -20,8 +22,8 @@
 - Portable C11 emit: `fang build <file.fg> --backend c --emit-c`
 - Toolchain diagnostics: `fang doctor`
 - Headless LSP server: `fang lsp`
-- MCP server (10 tools): `fang mcp` (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_cert`, `fang_bindgen`)
+- MCP server (11 tools): `fang mcp` (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`)
 
-## Embedded Stdlib
+## Embedded Stdlib (8 verified modules)
 
-`std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`
+`std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`

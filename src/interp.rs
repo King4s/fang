@@ -68,6 +68,23 @@ impl Value {
     }
 }
 
+/// Directly invoke a named Fang function on concrete `Value` arguments (used by `fang witness`).
+pub fn eval_call(
+    checked: &CheckedProgram,
+    fn_name: &str,
+    mut args: Vec<Value>,
+) -> Result<Value, String> {
+    let mut interp = Interp {
+        checked,
+        output: Vec::new(),
+        line_buf: String::new(),
+        steps: 0,
+        max_steps: 200_000,
+    };
+    let mut env = HashMap::new();
+    interp.call_fn(fn_name, &mut args, &[], &mut env)
+}
+
 pub fn run_main(checked: &CheckedProgram) -> Result<Vec<String>, String> {
     let mut interp = Interp {
         checked,

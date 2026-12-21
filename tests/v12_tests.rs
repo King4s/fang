@@ -1,0 +1,196 @@
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use fang::json::parse_json;
+use fang::prover::SolverMode;
+use fang::repair::repair_source;
+use fang::stdlib;
+use fang::witness::generate_witnesses;
+use fang::{check_source, verify_program};
+
+fn fang_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_fang"))
+}
+
+#[test]
+fn prover_ring_buffer_modulo_and_div_bounds() {
+    // Ring-buffer indexing via `i % 16` should prove automatically with zero manual asserts!
+    let src = r#"
+pub fn ring_get(buf: &[i64], i: usize) -> i64
+    requires { buf.len() == 16 }
+{
+    buf[i % 16]
+}
+
+pub fn div_bound(x: u8) -> u8
+    ensures { result <= 25 }
+{
+    x / 10
+}
+
+pub fn mod_range(x: i64) -> i64
+    requires { x >= 0 }
+    ensures { 0 <= result && result < 8 }
+{
+    x % 8
+}
+"#;
+    let checked = check_source(src).unwrap();
+    let rep = verify_program(&checked, SolverMode::Builtin);
+    assert!(
+        rep.is_ok(),
+        "expected ring-buffer/div/mod bounds to prove, got: {:?}",
+        rep.failures
+            .iter()
+            .map(|f| format!("{}: {:?} ({})", f.vc.kind, f.outcome, f.vc.goal))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn witness_confirms_runtime_crashes_and_emits_repro_test() {
+    let src = r#"
+pub fn bad_div(a: i64, b: i64) -> i64 { a / b }
+pub fn bad_u8(x: u8) -> u8 { x + 1 }
+"#;
+    let entries = generate_witnesses(src, SolverMode::Builtin).unwrap();
+    assert!(!entries.is_empty(), "expected counterexample witnesses");
+    assert!(
+        entries.iter().any(|w| w.confirmed_runtime_bug && w.repro_test.is_some()),
+        "expected at least one confirmed runtime bug with repro_test: {:?}",
+        entries
+    );
+
+    let tmp = std::env::temp_dir().join(format!("fang_witness_cli_{}.fg", std::process::id()));
+    std::fs::write(&tmp, src).unwrap();
+    let out = Command::new(fang_bin())
+        .args(["witness", tmp.to_str().unwrap(), "--format", "json"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json = parse_json(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+    assert!(
+        matches!(json.get("confirmed_bugs"), Some(fang::json::JsonValue::Int(n)) if *n >= 1),
+        "unexpected witness JSON: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn repair_v2_fixes_cast_reverse_sub_and_caller_precondition() {
+    let src = r#"
+pub fn narrow(x: i64) -> u8 { x as u8 }
+pub fn countdown(x: u8) -> u8 { 100 - x }
+pub fn helper(d: i64) -> i64 requires { d != 0 && d != -1 } { 100 / d }
+pub fn caller(d: i64) -> i64 { helper(d) }
+"#;
+    let res = repair_source(src, SolverMode::Builtin);
+    assert!(
+        res.repaired,
+        "repair v2 failed ({} failed, {} unknown):\n{}",
+        res.after_failed, res.after_unknown, res.patched_source
+    );
+    let checked = check_source(&res.patched_source).unwrap();
+    assert!(verify_program(&checked, SolverMode::Builtin).is_ok());
+}
+
+#[test]
+fn all_8_stdlib_modules_verify_cleanly() {
+    let mods = stdlib::list_modules();
+    assert_eq!(mods.len(), 8, "expected 8 embedded stdlib modules, got {:?}", mods);
+    for name in mods {
+        let src = stdlib::lookup(name).unwrap_or_else(|| panic!("missing stdlib {}", name));
+        let checked =
+            check_source(src).unwrap_or_else(|e| panic!("stdlib {} typecheck failed: {:?}", name, e));
+        let rep = verify_program(&checked, SolverMode::Builtin);
+        assert!(
+            rep.is_ok(),
+            "stdlib {} failed verification: {:?}",
+            name,
+            rep.failures
+                .iter()
+                .map(|f| format!("{}: {:?} ({})", f.vc.kind, f.outcome, f.vc.goal))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn parallel_vc_verification_and_cli_bench_succeed() {
+    // 20+ VCs triggers `std::thread::scope` parallel proving path.
+    let mut src = String::new();
+    for i in 0..20 {
+        src.push_str(&format!(
+            "pub fn f{i}(x: u8) -> u8 requires {{ x < 240 }} {{ x + {k} }}\n",
+            i = i,
+            k = (i % 10) + 1
+        ));
+    }
+    let checked = check_source(&src).unwrap();
+    let rep = verify_program(&checked, SolverMode::Builtin);
+    assert!(rep.is_ok());
+    assert_eq!(rep.proved, 20);
+
+    let out = Command::new(fang_bin())
+        .args(["bench", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json = parse_json(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+    assert!(json.get("prove_ms").is_some());
+    assert!(json.get("cached_prove_ms").is_some());
+}
+
+#[test]
+fn mcp_11_tools_and_batch_witness_work() {
+    // Batch witness op
+    let mut batch = Command::new(fang_bin())
+        .arg("batch")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut b_in = batch.stdin.take().unwrap();
+    let mut b_out = BufReader::new(batch.stdout.take().unwrap());
+    writeln!(
+        b_in,
+        r#"{{"id":1,"op":"witness","source":"pub fn bad(x: u8) -> u8 {{ x + 5 }}"}}"#
+    )
+    .unwrap();
+    b_in.flush().unwrap();
+    let mut line = String::new();
+    b_out.read_line(&mut line).unwrap();
+    let b_json = parse_json(line.trim()).unwrap();
+    assert_eq!(b_json.get("ok").and_then(|v| v.as_bool()), Some(true));
+    drop(b_in);
+    let _ = batch.wait();
+
+    // MCP fang_witness tool
+    let mut mcp = Command::new(fang_bin())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut m_in = mcp.stdin.take().unwrap();
+    let mut m_out = BufReader::new(mcp.stdout.take().unwrap());
+    let mut rpc = |msg: &str| {
+        writeln!(m_in, "{}", msg).unwrap();
+        m_in.flush().unwrap();
+        let mut s = String::new();
+        m_out.read_line(&mut s).unwrap();
+        parse_json(s.trim()).unwrap()
+    };
+    let _ = rpc(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+    let list = rpc(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    assert!(matches!(
+        list.get("result").and_then(|r| r.get("tools")),
+        Some(fang::json::JsonValue::Array(a)) if a.len() == 11
+    ));
+    let w = rpc(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fang_witness","arguments":{"source":"pub fn bad(a: i64, b: i64) -> i64 { a / b }"}}}"#);
+    assert_eq!(w.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()), Some(false));
+    drop(m_in);
+    let _ = mcp.wait();
+}

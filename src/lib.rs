@@ -29,6 +29,7 @@ mod typecheck_expr;
 mod typecheck_resolve;
 pub mod vcgen;
 mod vcgen_expr;
+pub mod witness;
 
 use std::path::Path;
 use std::time::Instant;
@@ -127,8 +128,42 @@ pub fn verify_program(checked: &CheckedProgram, mode: SolverMode) -> Verificatio
     let mut unknown = 0usize;
     let mut failures = Vec::new();
 
-    for vc in vcs {
-        let outcome = prove_vc(&vc, mode);
+    // Prove VCs in parallel across CPU cores for larger modules (zero external deps).
+    let outcomes: Vec<(VerificationCondition, ProofOutcome)> = if vcs.len() >= 16 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8)
+            .min(vcs.len());
+        let chunk_size = vcs.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = vcs
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|vc| (vc.clone(), prove_vc(vc, mode)))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let mut results = Vec::with_capacity(vcs.len());
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    results.extend(part);
+                }
+            }
+            results
+        })
+    } else {
+        vcs.into_iter().map(|vc| {
+            let o = prove_vc(&vc, mode);
+            (vc, o)
+        }).collect()
+    };
+
+    for (vc, outcome) in outcomes {
         let fr = fn_reports.iter_mut().find(|r| r.name == vc.function);
         match &outcome {
             ProofOutcome::Proved => {

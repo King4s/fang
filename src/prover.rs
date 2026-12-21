@@ -44,6 +44,14 @@ pub fn prove_vc(vc: &VerificationCondition, mode: SolverMode) -> ProofOutcome {
 
 /// Refute `premises ∧ ¬goal`. If every disjunctive branch is UNSAT, the VC is proved.
 pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
+    // 0. Instant O(1) syntactic fast-path for trivial VCs.
+    if matches!(vc.goal, Formula::Bool(true))
+        || vc.premises.iter().any(|p| matches!(p, Formula::Bool(false)) || p == &vc.goal)
+        || matches!(&vc.goal, Formula::Eq(a, b) | Formula::Le(a, b) | Formula::Ge(a, b) if a == b)
+    {
+        return ProofOutcome::Proved;
+    }
+
     let mut raw_conjuncts = vc.premises.clone();
     raw_conjuncts.push(Formula::not(vc.goal.clone()));
 
