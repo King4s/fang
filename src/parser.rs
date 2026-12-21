@@ -1,6 +1,6 @@
 use crate::ast::{
-    Block, Diagnostic, ExprKind, FieldDef, FnAttrs, Function, Param, Program, Span, SpecFn, Stmt,
-    StructDef, Type,
+    Block, Diagnostic, EnumDef, EnumVariant, ExprKind, FieldDef, FnAttrs, Function, Param, Program,
+    Span, SpecFn, Stmt, StructDef, Type,
 };
 use crate::lexer::{tokenize_with_file, Token, TokenKind};
 
@@ -113,6 +113,7 @@ impl Parser {
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
         let mut imports = Vec::new();
         let mut structs = Vec::new();
+        let mut enums = Vec::new();
         let mut specs = Vec::new();
         let mut functions = Vec::new();
 
@@ -147,6 +148,16 @@ impl Parser {
                     }
                     structs.push(self.parse_struct(is_pub)?);
                 }
+                TokenKind::Enum => {
+                    if attrs != FnAttrs::default() {
+                        return Err(Diagnostic::error(
+                            "E0103",
+                            "attributes are only supported on functions",
+                            self.peek().span,
+                        ));
+                    }
+                    enums.push(self.parse_enum(is_pub)?);
+                }
                 TokenKind::Spec => {
                     if attrs != FnAttrs::default() {
                         return Err(Diagnostic::error(
@@ -164,7 +175,7 @@ impl Parser {
                     return Err(Diagnostic::error(
                         "E0104",
                         format!(
-                            "expected 'import', 'struct', 'spec', or 'fn', found {:?}",
+                            "expected 'import', 'struct', 'enum', 'spec', or 'fn', found {:?}",
                             self.peek_kind()
                         ),
                         self.peek().span,
@@ -176,6 +187,7 @@ impl Parser {
         Ok(Program {
             imports,
             structs,
+            enums,
             specs,
             functions,
         })
@@ -233,6 +245,38 @@ impl Parser {
             name,
             is_pub,
             fields,
+            span: start.span,
+        })
+    }
+
+    fn parse_enum(&mut self, is_pub: bool) -> Result<EnumDef, Diagnostic> {
+        let start = self.expect(TokenKind::Enum, "'enum'")?;
+        let (name, _) = self.expect_ident("enum name")?;
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let mut variants = Vec::new();
+        while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
+            let (vname, vspan) = self.expect_ident("variant name")?;
+            let payload = if self.eat(&TokenKind::LParen) {
+                let ty = self.parse_type()?;
+                self.expect(TokenKind::RParen, "')'")?;
+                Some(ty)
+            } else {
+                None
+            };
+            variants.push(EnumVariant {
+                name: vname,
+                payload,
+                span: vspan,
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(EnumDef {
+            name,
+            is_pub,
+            variants,
             span: start.span,
         })
     }
@@ -381,6 +425,7 @@ impl Parser {
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
             match self.peek_kind() {
                 TokenKind::Let => stmts.push(self.parse_let()?),
+                TokenKind::For => stmts.push(self.parse_for()?),
                 TokenKind::While => stmts.push(self.parse_while()?),
                 TokenKind::Assert => stmts.push(self.parse_assert()?),
                 TokenKind::Assume => stmts.push(self.parse_assume()?),
@@ -416,6 +461,23 @@ impl Parser {
                                     ));
                                 }
                             },
+                            ExprKind::FieldAccess { base, field } => match base.kind {
+                                ExprKind::Var(target) => {
+                                    stmts.push(Stmt::FieldAssign {
+                                        target,
+                                        field,
+                                        value,
+                                        span,
+                                    });
+                                }
+                                _ => {
+                                    return Err(Diagnostic::error(
+                                        "E0112",
+                                        "field assignment requires a variable target like `s.field = val;`",
+                                        span,
+                                    ));
+                                }
+                            },
                             _ => {
                                 return Err(Diagnostic::error(
                                     "E0113",
@@ -426,7 +488,7 @@ impl Parser {
                         }
                     } else if self.eat(&TokenKind::Semi) {
                         stmts.push(Stmt::Expr(expr));
-                    } else if matches!(expr.kind, ExprKind::If { .. })
+                    } else if matches!(expr.kind, ExprKind::If { .. } | ExprKind::Match { .. })
                         && *self.peek_kind() != TokenKind::RBrace
                     {
                         stmts.push(Stmt::Expr(expr));
@@ -479,6 +541,31 @@ impl Parser {
         let value = self.parse_expr_with_struct(true)?;
         self.expect(TokenKind::Semi, "';'")?;
         Ok(Stmt::Assign { name, value, span })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt, Diagnostic> {
+        let start_tok = self.expect(TokenKind::For, "'for'")?;
+        let (var, _) = self.expect_ident("loop variable name")?;
+        self.expect(TokenKind::In, "'in'")?;
+        let start = self.parse_add()?;
+        self.expect(TokenKind::DotDot, "'..'")?;
+        let end = self.parse_expr_with_struct(false)?;
+        let mut invariants = Vec::new();
+        while *self.peek_kind() == TokenKind::Invariant {
+            self.advance();
+            self.expect(TokenKind::LBrace, "'{'")?;
+            invariants.push(self.parse_expr_with_struct(true)?);
+            self.expect(TokenKind::RBrace, "'}'")?;
+        }
+        let body = self.parse_block()?;
+        Ok(Stmt::For {
+            var,
+            start,
+            end,
+            invariants,
+            body,
+            span: start_tok.span,
+        })
     }
 
     fn parse_while(&mut self) -> Result<Stmt, Diagnostic> {

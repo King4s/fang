@@ -16,6 +16,9 @@ pub enum Term {
     Len(Box<Term>),
     Field(Box<Term>, String),
     Select(Box<Term>, Box<Term>),
+    Store(Box<Term>, Box<Term>, Box<Term>),
+    Tag(Box<Term>),
+    Payload(Box<Term>),
     Ite(Box<Formula>, Box<Term>, Box<Term>),
     App(String, Vec<Term>),
 }
@@ -55,6 +58,9 @@ impl fmt::Display for Term {
             Term::Len(a) => write!(f, "len({})", a),
             Term::Field(a, fld) => write!(f, "{}.{}", a, fld),
             Term::Select(a, i) => write!(f, "{}[{}]", a, i),
+            Term::Store(a, i, v) => write!(f, "store({}, {}, {})", a, i, v),
+            Term::Tag(a) => write!(f, "tag({})", a),
+            Term::Payload(a) => write!(f, "payload({})", a),
             Term::Ite(c, t, e) => write!(f, "(if {} then {} else {})", c, t, e),
             Term::App(name, args) => {
                 let s: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -78,6 +84,12 @@ pub enum Formula {
     And(Vec<Formula>),
     Or(Vec<Formula>),
     Implies(Box<Formula>, Box<Formula>),
+    Forall {
+        var: String,
+        lo: Term,
+        hi: Term,
+        body: Box<Formula>,
+    },
 }
 
 impl Formula {
@@ -117,6 +129,9 @@ impl fmt::Display for Formula {
                 write!(f, "({})", s.join(" || "))
             }
             Formula::Implies(a, b) => write!(f, "({} ==> {})", a, b),
+            Formula::Forall { var, lo, hi, body } => {
+                write!(f, "(forall {} in {}..{} {{ {} }})", var, lo, hi, body)
+            }
         }
     }
 }
@@ -224,6 +239,12 @@ pub fn collect_modified_vars(block: &Block, out: &mut BTreeSet<String>) {
             Stmt::IndexAssign { target, .. } => {
                 out.insert(target.clone());
             }
+            Stmt::FieldAssign { target, .. } => {
+                out.insert(target.clone());
+            }
+            Stmt::For { body, .. } => {
+                collect_modified_vars(body, out);
+            }
             Stmt::While { body, .. } => {
                 collect_modified_vars(body, out);
             }
@@ -237,10 +258,22 @@ pub fn collect_modified_vars(block: &Block, out: &mut BTreeSet<String>) {
 }
 
 fn collect_modified_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    if let ExprKind::If { then_branch, else_branch, .. } = &expr.kind {
-        collect_modified_vars(then_branch, out);
-        if let Some(eb) = else_branch {
-            collect_modified_vars(eb, out);
+    match &expr.kind {
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_modified_vars(then_branch, out);
+            if let Some(eb) = else_branch {
+                collect_modified_vars(eb, out);
+            }
         }
+        ExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_modified_in_expr(&arm.body, out);
+            }
+        }
+        _ => {}
     }
 }

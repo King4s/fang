@@ -148,6 +148,11 @@ fn tools_list() -> JsonValue {
             JsonValue::obj(vec![
                 ("name", JsonValue::Str("fang_run".into())),
                 ("description", JsonValue::Str("Formally verify Fang (.fg) code and execute main() via the built-in interpreter.".into())),
+                ("inputSchema", schema_check.clone()),
+            ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_explain".into())),
+                ("description", JsonValue::Str("Summarize structs, enums, functions, contracts, and verification status for Fang (.fg) code.".into())),
                 ("inputSchema", schema_check),
             ]),
             JsonValue::obj(vec![
@@ -175,6 +180,7 @@ fn handle_tool_call(id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
         "fang_check" => call_check(args, solver),
         "fang_test" => call_test(args, solver),
         "fang_run" => call_run(args, solver),
+        "fang_explain" => call_explain(args, solver),
         "fang_build" => call_build(args, solver),
         _ => return jsonrpc_error(id, -32602, &format!("unknown tool: {}", name)),
     };
@@ -286,6 +292,68 @@ fn call_run(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
             true,
         ),
     }
+}
+
+fn call_explain(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
+    let (files, checked) = match load_from_args(args) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let report = verify_program(&checked, solver);
+    let fns: Vec<JsonValue> = checked
+        .program
+        .functions
+        .iter()
+        .map(|f| {
+            let params: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, p.ty))
+                .collect();
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str(f.name.clone())),
+                (
+                    "signature",
+                    JsonValue::Str(format!(
+                        "fn {}({}) -> {}",
+                        f.name,
+                        params.join(", "),
+                        f.ret_type
+                    )),
+                ),
+                ("requires_count", JsonValue::Int(f.requires.len() as i64)),
+                ("ensures_count", JsonValue::Int(f.ensures.len() as i64)),
+            ])
+        })
+        .collect();
+    let payload = JsonValue::obj(vec![
+        ("ok", JsonValue::Bool(report.is_ok())),
+        ("verification", report_to_json(&files, &report)),
+        (
+            "structs",
+            JsonValue::Array(
+                checked
+                    .program
+                    .structs
+                    .iter()
+                    .map(|s| JsonValue::Str(s.name.clone()))
+                    .collect(),
+            ),
+        ),
+        (
+            "enums",
+            JsonValue::Array(
+                checked
+                    .program
+                    .enums
+                    .iter()
+                    .map(|e| JsonValue::Str(e.name.clone()))
+                    .collect(),
+            ),
+        ),
+        ("functions", JsonValue::Array(fns)),
+    ]);
+    tool_result(payload.to_json(), false)
 }
 
 fn call_build(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {

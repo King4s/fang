@@ -187,7 +187,7 @@ fn mcp_stdio_end_to_end() {
         Some(fang::json::JsonValue::Array(a)) => a,
         other => panic!("expected tools array, got {:?}", other),
     };
-    assert_eq!(tool_arr.len(), 4);
+    assert_eq!(tool_arr.len(), 5);
 
     // 3. fang_check on valid source
     let ok_call = rpc(
@@ -224,6 +224,18 @@ fn mcp_stdio_end_to_end() {
     );
     assert_eq!(
         test_call
+            .get("result")
+            .and_then(|r| r.get("isError"))
+            .and_then(|v| v.as_bool()),
+        Some(false)
+    );
+
+    // 6. fang_explain
+    let explain_call = rpc(
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"fang_explain","arguments":{"source":"enum E { A, B }\npub fn f(x: i64) -> i64 { x }"}}}"#,
+    );
+    assert_eq!(
+        explain_call
             .get("result")
             .and_then(|r| r.get("isError"))
             .and_then(|v| v.as_bool()),

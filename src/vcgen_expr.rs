@@ -1,4 +1,4 @@
-use crate::ast::{BinOp, Expr, ExprKind, Span, Type, UnOp};
+use crate::ast::{BinOp, Expr, ExprKind, MatchPattern, Span, Type, UnOp};
 use crate::formula::{merge_sym_val, Formula, SymVal, Term, VcKind};
 use crate::vcgen::VcGen;
 
@@ -106,6 +106,133 @@ impl<'a> VcGen<'a> {
             }
             ExprKind::Call { callee, args } => {
                 self.eval_call(callee, args, &ty, expr.span, check_runtime)
+            }
+            ExprKind::EnumLit {
+                enum_name,
+                variant,
+                payload,
+            } => {
+                let sym = Term::Var(self.fresh_name(enum_name));
+                let tag = self
+                    .checked
+                    .enum_map
+                    .get(enum_name)
+                    .and_then(|d| d.variants.iter().position(|v| v.name == *variant))
+                    .unwrap_or(0) as i128;
+                self.path_conds
+                    .push(Formula::Eq(Term::Tag(Box::new(sym.clone())), Term::Int(tag)));
+                if let Some(pexpr) = payload {
+                    let pv = self.eval_term(pexpr, check_runtime);
+                    self.path_conds.push(Formula::Eq(
+                        Term::Payload(Box::new(sym.clone())),
+                        pv,
+                    ));
+                }
+                SymVal::Int(sym)
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let s_term = self.eval_term(scrutinee, check_runtime);
+                let s_ty = self.checked.expr_type(scrutinee).clone();
+                let edef = match &s_ty {
+                    Type::Enum(en) => self.checked.enum_map.get(en).cloned(),
+                    _ => None,
+                };
+                let base_env = self.env.clone();
+                let base_pcs = self.path_conds.clone();
+                let base_term = self.terminated;
+
+                let mut prev_tags: Vec<Formula> = Vec::new();
+                let mut results: Vec<(Formula, SymVal, bool, std::collections::HashMap<String, SymVal>)> =
+                    Vec::new();
+
+                for arm in arms {
+                    self.env = base_env.clone();
+                    self.path_conds = base_pcs.clone();
+                    self.terminated = base_term;
+
+                    let arm_cond = match &arm.pattern {
+                        MatchPattern::Wildcard => {
+                            Formula::and_all(prev_tags.iter().map(|f| Formula::not(f.clone())).collect())
+                        }
+                        MatchPattern::Variant { variant, binding, .. } => {
+                            let tag_idx = edef
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().position(|v| v.name == *variant))
+                                .unwrap_or(0) as i128;
+                            let cond = Formula::Eq(
+                                Term::Tag(Box::new(s_term.clone())),
+                                Term::Int(tag_idx),
+                            );
+                            if let Some(b) = binding {
+                                let pty = edef
+                                    .as_ref()
+                                    .and_then(|d| d.variants.get(tag_idx as usize))
+                                    .and_then(|v| v.payload.clone())
+                                    .unwrap_or(Type::I64);
+                                let pv = Term::Payload(Box::new(s_term.clone()));
+                                self.assume_type_bounds(&pv, &pty);
+                                self.env.insert(b.clone(), SymVal::Int(pv));
+                            }
+                            prev_tags.push(cond.clone());
+                            cond
+                        }
+                    };
+                    self.path_conds.push(arm_cond.clone());
+                    let val = self.eval_expr(&arm.body, check_runtime);
+                    results.push((arm_cond, val, self.terminated, self.env.clone()));
+                }
+
+                self.path_conds = base_pcs;
+                self.env = base_env;
+                let live: Vec<_> = results.into_iter().filter(|(_, _, t, _)| !*t).collect();
+                if live.is_empty() {
+                    self.terminated = true;
+                    return SymVal::Int(Term::Int(0));
+                }
+                self.terminated = false;
+                if live.len() == 1 {
+                    let (cond, val, _, env) = live.into_iter().next().unwrap();
+                    self.env = env;
+                    self.path_conds.push(cond);
+                    return val;
+                }
+
+                let keys: Vec<String> = self.env.keys().cloned().collect();
+                for k in keys {
+                    let mut acc = live[live.len() - 1].3.get(&k).cloned();
+                    for (cond, _, _, env) in live.iter().rev().skip(1) {
+                        if let (Some(tv), Some(ev)) = (env.get(&k), acc.as_ref()) {
+                            acc = Some(merge_sym_val(cond, tv, ev));
+                        }
+                    }
+                    if let Some(m) = acc {
+                        self.env.insert(k, m);
+                    }
+                }
+                let mut ret_acc = live[live.len() - 1].1.clone();
+                for (cond, val, _, _) in live.iter().rev().skip(1) {
+                    ret_acc = merge_sym_val(cond, val, &ret_acc);
+                }
+                ret_acc
+            }
+            ExprKind::Forall { var, lo, hi, body } => {
+                let lo_t = self.eval_term(lo, false);
+                let hi_t = self.eval_term(hi, false);
+                let prev = self
+                    .env
+                    .insert(var.clone(), SymVal::Int(Term::Var(var.clone())));
+                let body_f = self.eval_formula(body, false);
+                if let Some(old) = prev {
+                    self.env.insert(var.clone(), old);
+                } else {
+                    self.env.remove(var);
+                }
+                SymVal::Bool(Formula::Forall {
+                    var: var.clone(),
+                    lo: lo_t,
+                    hi: hi_t,
+                    body: Box::new(body_f),
+                })
             }
             ExprKind::Index { base, index } => {
                 let bt = self.eval_term(base, check_runtime);

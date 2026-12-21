@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod backend;
+mod backend_expr;
 pub mod formula;
 pub mod interp;
 pub mod json;
@@ -10,9 +11,12 @@ pub mod mcp;
 pub mod parser;
 mod parser_expr;
 pub mod prover;
+pub mod quant;
 pub mod smtlib;
+pub mod stdlib;
 pub mod typecheck;
 mod typecheck_expr;
+mod typecheck_resolve;
 pub mod vcgen;
 mod vcgen_expr;
 

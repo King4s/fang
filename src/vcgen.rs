@@ -214,14 +214,58 @@ impl<'a> VcGen<'a> {
                         Formula::Lt(idx_term.clone(), len_t.clone()),
                     ]),
                 );
-                let next_arr = Term::Var(self.fresh_name(target));
-                self.seq_facts
-                    .push(Formula::Eq(Term::Len(Box::new(next_arr.clone())), len_t));
-                self.path_conds.push(Formula::Eq(
-                    Term::Select(Box::new(next_arr.clone()), Box::new(idx_term)),
-                    val_term,
+                let next_arr = Term::Store(
+                    Box::new(arr_term.clone()),
+                    Box::new(idx_term),
+                    Box::new(val_term),
+                );
+                self.seq_facts.push(Formula::Eq(
+                    Term::Len(Box::new(next_arr.clone())),
+                    len_t,
                 ));
                 self.env.insert(target.clone(), SymVal::Int(next_arr));
+            }
+            Stmt::FieldAssign {
+                target,
+                field,
+                value,
+                ..
+            } => {
+                let s_old = self
+                    .env
+                    .get(target)
+                    .cloned()
+                    .unwrap_or_else(|| SymVal::Int(Term::Var(target.clone())))
+                    .into_term();
+                let val_term = self.eval_term(value, true);
+                let s_next = Term::Var(self.fresh_name(target));
+                self.seq_facts.push(Formula::Eq(
+                    Term::Field(Box::new(s_next.clone()), field.clone()),
+                    val_term,
+                ));
+                if let Some(Type::Struct(sname)) = self.var_types.get(target).cloned() {
+                    if let Some(def) = self.checked.struct_map.get(&sname) {
+                        for fdef in &def.fields {
+                            if &fdef.name != field {
+                                self.seq_facts.push(Formula::Eq(
+                                    Term::Field(Box::new(s_next.clone()), fdef.name.clone()),
+                                    Term::Field(Box::new(s_old.clone()), fdef.name.clone()),
+                                ));
+                            }
+                        }
+                    }
+                }
+                self.env.insert(target.clone(), SymVal::Int(s_next));
+            }
+            Stmt::For {
+                var,
+                start,
+                end,
+                invariants,
+                body,
+                ..
+            } => {
+                self.exec_for(var, start, end, invariants, body);
             }
             Stmt::While {
                 cond,
@@ -275,6 +319,108 @@ impl<'a> VcGen<'a> {
             self.path_conds.push(Formula::Eq(new_len, olen));
         }
         self.env.insert(var.to_string(), sym);
+    }
+
+    fn exec_for(
+        &mut self,
+        var: &str,
+        start: &Expr,
+        end: &Expr,
+        invariants: &[Expr],
+        body: &Block,
+    ) {
+        let s = self.eval_term(start, true);
+        let e = self.eval_term(end, true);
+        let iter_ty = self.checked.expr_type(start).clone();
+
+        // 1. Invariants hold on entry when s <= e
+        let prev_var = self.env.insert(var.to_string(), SymVal::Int(s.clone()));
+        let prev_ty = self.var_types.insert(var.to_string(), iter_ty.clone());
+        let saved_pcs_init = self.path_conds.clone();
+        self.path_conds.push(Formula::Le(s.clone(), e.clone()));
+        for inv in invariants {
+            let goal = self.eval_formula(inv, false);
+            self.emit(
+                VcKind::LoopInvariantInit,
+                "for loop invariant holds on entry",
+                inv.span,
+                goal,
+            );
+        }
+        self.path_conds = saved_pcs_init;
+
+        let mut modified = BTreeSet::new();
+        collect_modified_vars(body, &mut modified);
+        let modified: Vec<String> = modified
+            .into_iter()
+            .filter(|v| v != var && self.env.contains_key(v))
+            .collect();
+
+        // 2. Arbitrary iteration: s <= i < e, invariants hold
+        let saved_env = self.env.clone();
+        let saved_pcs = self.path_conds.clone();
+        let saved_term = self.terminated;
+
+        for mv in &modified {
+            if let Some(ty) = self.var_types.get(mv).cloned() {
+                self.havoc_preserving_seq_len("for", mv, &ty);
+            }
+        }
+        let i_sym = self.fresh_sym(&format!("iter_{}", var), &iter_ty).into_term();
+        self.path_conds.push(Formula::Ge(i_sym.clone(), s.clone()));
+        self.path_conds.push(Formula::Lt(i_sym.clone(), e.clone()));
+        self.env.insert(var.to_string(), SymVal::Int(i_sym.clone()));
+        for inv in invariants {
+            let f = self.eval_formula(inv, false);
+            self.path_conds.push(f);
+        }
+
+        let _ = self.eval_block(body);
+
+        if !self.terminated {
+            self.env
+                .insert(var.to_string(), SymVal::Int(Term::add(i_sym, Term::Int(1))));
+            for inv in invariants {
+                let goal = self.eval_formula(inv, false);
+                self.emit(
+                    VcKind::LoopInvariantPreserved,
+                    "for loop invariant is preserved",
+                    inv.span,
+                    goal,
+                );
+            }
+        }
+
+        // 3. Post-loop: restore, havoc modified vars, assume invariants at var = end if s <= e
+        self.env = saved_env;
+        self.path_conds = saved_pcs;
+        self.terminated = saved_term;
+        for mv in &modified {
+            if let Some(ty) = self.var_types.get(mv).cloned() {
+                self.havoc_preserving_seq_len("postfor", mv, &ty);
+            }
+        }
+        self.env.insert(var.to_string(), SymVal::Int(e.clone()));
+        let mut post_invs = Vec::new();
+        for inv in invariants {
+            post_invs.push(self.eval_formula(inv, false));
+        }
+        if !post_invs.is_empty() {
+            self.path_conds.push(Formula::implies(
+                Formula::Le(s, e),
+                Formula::and_all(post_invs),
+            ));
+        }
+        if let Some(old) = prev_var {
+            self.env.insert(var.to_string(), old);
+        } else {
+            self.env.remove(var);
+        }
+        if let Some(old_t) = prev_ty {
+            self.var_types.insert(var.to_string(), old_t);
+        } else {
+            self.var_types.remove(var);
+        }
     }
 
     fn exec_while(

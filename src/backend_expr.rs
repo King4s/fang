@@ -1,0 +1,269 @@
+use crate::ast::{BinOp, Block, CheckedProgram, Expr, ExprKind, MatchPattern, Stmt, Type, UnOp};
+use crate::backend::RustEmitter;
+
+impl<'a> RustEmitter<'a> {
+    pub(crate) fn fmt_expr(&self, expr: &Expr) -> String {
+        let ty = self.checked.expr_type(expr);
+        match &expr.kind {
+            ExprKind::IntLit(n) => {
+                if ty.is_int() {
+                    format!("{}{}", n, rust_type(ty))
+                } else {
+                    n.to_string()
+                }
+            }
+            ExprKind::BoolLit(b) => b.to_string(),
+            ExprKind::StrLit(s) => format!("\"{}\"", escape_rust_str(s)),
+            ExprKind::Var(name) => name.clone(),
+            ExprKind::Result => "result".into(),
+            ExprKind::Unary(op, inner) => match op {
+                UnOp::Neg => format!("(-({}))", self.fmt_expr(inner)),
+                UnOp::Not => format!("(!({}))", self.fmt_expr(inner)),
+            },
+            ExprKind::Binary(op, lhs, rhs) => {
+                let l = self.fmt_expr(lhs);
+                let r = self.fmt_expr(rhs);
+                if self.in_verified_fn
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    && ty.is_int()
+                {
+                    let method = match op {
+                        BinOp::Add => "unchecked_add",
+                        BinOp::Sub => "unchecked_sub",
+                        BinOp::Mul => "unchecked_mul",
+                        _ => unreachable!(),
+                    };
+                    format!("unsafe {{ ({}).{}({}) }}", l, method, r)
+                } else if self.in_verified_fn && matches!(op, BinOp::Shl | BinOp::Shr) {
+                    let method = if *op == BinOp::Shl {
+                        "wrapping_shl"
+                    } else {
+                        "wrapping_shr"
+                    };
+                    format!("(({}).{}(({}) as u32))", l, method, r)
+                } else {
+                    let sym = match op {
+                        BinOp::Add => "+",
+                        BinOp::Sub => "-",
+                        BinOp::Mul => "*",
+                        BinOp::Div => "/",
+                        BinOp::Mod => "%",
+                        BinOp::BitAnd => "&",
+                        BinOp::BitOr => "|",
+                        BinOp::BitXor => "^",
+                        BinOp::Shl => "<<",
+                        BinOp::Shr => ">>",
+                        BinOp::Eq => "==",
+                        BinOp::Ne => "!=",
+                        BinOp::Lt => "<",
+                        BinOp::Le => "<=",
+                        BinOp::Gt => ">",
+                        BinOp::Ge => ">=",
+                        BinOp::And => "&&",
+                        BinOp::Or => "||",
+                        BinOp::Implies => return format!("((!({})) || ({}))", l, r),
+                    };
+                    format!("(({}) {} ({}))", l, sym, r)
+                }
+            }
+            ExprKind::If { cond, then_branch, else_branch } => {
+                let c = self.fmt_expr(cond);
+                let th = self.fmt_block_inline(then_branch);
+                if let Some(eb) = else_branch {
+                    let el = self.fmt_block_inline(eb);
+                    format!("if {} {{ {} }} else {{ {} }}", c, th, el)
+                } else {
+                    format!("if {} {{ {} }}", c, th)
+                }
+            }
+            ExprKind::EnumLit { enum_name, variant, payload } => match payload {
+                Some(p) => format!("{}::{}({})", enum_name, variant, self.fmt_expr(p)),
+                None => format!("{}::{}", enum_name, variant),
+            },
+            ExprKind::Match { scrutinee, arms } => {
+                let sc = self.fmt_expr(scrutinee);
+                let mut parts = Vec::new();
+                for arm in arms {
+                    let pat = match &arm.pattern {
+                        MatchPattern::Wildcard => "_".into(),
+                        MatchPattern::Variant { enum_name, variant, binding } => match binding {
+                            Some(b) => format!("{}::{}({})", enum_name, variant, b),
+                            None => format!("{}::{}", enum_name, variant),
+                        },
+                    };
+                    parts.push(format!("{} => {}", pat, self.fmt_expr(&arm.body)));
+                }
+                format!("match {} {{ {} }}", sc, parts.join(", "))
+            }
+            ExprKind::Forall { .. } => "true".into(),
+            ExprKind::Call { callee, args } => {
+                let mut formatted = Vec::new();
+                let fn_def = self.checked.fn_map.get(callee);
+                for (i, a) in args.iter().enumerate() {
+                    let s = self.fmt_expr(a);
+                    let arg_ty = self.checked.expr_type(a);
+                    let param_ty = fn_def.and_then(|f| f.params.get(i)).map(|p| &p.ty);
+                    match (param_ty, arg_ty) {
+                        (Some(Type::MutSlice(_)), Type::Array(_, _)) => {
+                            formatted.push(format!("&mut {}", s));
+                        }
+                        (Some(Type::Slice(_)), Type::Array(_, _)) => {
+                            formatted.push(format!("&{}", s));
+                        }
+                        (Some(Type::Slice(_)), Type::MutSlice(_)) => {
+                            formatted.push(format!("&*{}", s));
+                        }
+                        _ => formatted.push(s),
+                    }
+                }
+                format!("{}({})", callee, formatted.join(", "))
+            }
+            ExprKind::Index { base, index } => {
+                let b = self.fmt_expr(base);
+                let i = self.fmt_expr(index);
+                if self.in_verified_fn {
+                    format!("unsafe {{ *({}).get_unchecked({}) }}", b, i)
+                } else {
+                    format!("({})[{}]", b, i)
+                }
+            }
+            ExprKind::Len(base) => format!("({}).len()", self.fmt_expr(base)),
+            ExprKind::ArrayLit(elems) => {
+                let s: Vec<String> = elems.iter().map(|e| self.fmt_expr(e)).collect();
+                format!("[{}]", s.join(", "))
+            }
+            ExprKind::StructLit { name, fields } => {
+                let s: Vec<String> = fields
+                    .iter()
+                    .map(|(k, v)| format!("{}: {}", k, self.fmt_expr(v)))
+                    .collect();
+                format!("{} {{ {} }}", name, s.join(", "))
+            }
+            ExprKind::FieldAccess { base, field } => {
+                format!("({}).{}", self.fmt_expr(base), field)
+            }
+            ExprKind::Cast { expr: inner, ty: target } => {
+                format!("(({}) as {})", self.fmt_expr(inner), rust_type(target))
+            }
+        }
+    }
+
+    fn fmt_block_inline(&self, block: &Block) -> String {
+        let mut parts = Vec::new();
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let { name, mutable, ty, value, .. } => {
+                    let m = if *mutable { "mut " } else { "" };
+                    let t = ty.as_ref().map(|t| format!(": {}", rust_type(t))).unwrap_or_default();
+                    parts.push(format!("let {}{}{} = {};", m, name, t, self.fmt_expr(value)));
+                }
+                Stmt::Assign { name, value, .. } => {
+                    parts.push(format!("{} = {};", name, self.fmt_expr(value)));
+                }
+                Stmt::IndexAssign { target, index, value, .. } => {
+                    let i = self.fmt_expr(index);
+                    let v = self.fmt_expr(value);
+                    if self.in_verified_fn {
+                        parts.push(format!("unsafe {{ *({}).get_unchecked_mut({}) = {}; }}", target, i, v));
+                    } else {
+                        parts.push(format!("({})[{}] = {};", target, i, v));
+                    }
+                }
+                Stmt::FieldAssign { target, field, value, .. } => {
+                    parts.push(format!("{}.{} = {};", target, field, self.fmt_expr(value)));
+                }
+                Stmt::Return { value, .. } => match value {
+                    Some(e) => parts.push(format!("return {};", self.fmt_expr(e))),
+                    None => parts.push("return;".into()),
+                },
+                Stmt::Print { expr, newline, .. } => {
+                    let s = self.fmt_expr(expr);
+                    if self.wasm_mode {
+                        parts.push(format!("let _ = {};", s));
+                    } else if *newline {
+                        parts.push(format!("println!(\"{{}}\", {});", s));
+                    } else {
+                        parts.push(format!("print!(\"{{}}\", {});", s));
+                    }
+                }
+                Stmt::Expr(e) => parts.push(format!("{};", self.fmt_expr(e))),
+                Stmt::Assert { expr, .. } => {
+                    if !self.in_verified_fn && !expr_uses_spec(expr, self.checked) {
+                        parts.push(format!("assert!({});", self.fmt_expr(expr)));
+                    }
+                }
+                Stmt::Assume { .. } | Stmt::While { .. } | Stmt::For { .. } => {}
+            }
+        }
+        if let Some(tail) = &block.tail {
+            parts.push(self.fmt_expr(tail));
+        }
+        parts.join(" ")
+    }
+}
+
+pub(crate) fn escape_rust_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub(crate) fn rust_type(ty: &Type) -> String {
+    match ty {
+        Type::I64 => "i64".into(),
+        Type::U64 => "u64".into(),
+        Type::I32 => "i32".into(),
+        Type::U32 => "u32".into(),
+        Type::U8 => "u8".into(),
+        Type::Usize => "usize".into(),
+        Type::Bool => "bool".into(),
+        Type::Str => "&str".into(),
+        Type::Unit => "()".into(),
+        Type::Slice(t) => format!("&[{}]", rust_type(t)),
+        Type::MutSlice(t) => format!("&mut [{}]", rust_type(t)),
+        Type::Array(t, n) => format!("[{}; {}]", rust_type(t), n),
+        Type::Struct(name) | Type::Enum(name) => name.clone(),
+    }
+}
+
+pub(crate) fn expr_uses_spec(expr: &Expr, checked: &CheckedProgram) -> bool {
+    match &expr.kind {
+        ExprKind::Forall { .. } => true,
+        ExprKind::Call { callee, args } => {
+            checked.spec_map.contains_key(callee) || args.iter().any(|a| expr_uses_spec(a, checked))
+        }
+        ExprKind::Binary(_, a, b) => expr_uses_spec(a, checked) || expr_uses_spec(b, checked),
+        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::Cast { expr: a, .. } => {
+            expr_uses_spec(a, checked)
+        }
+        ExprKind::Index { base, index } => {
+            expr_uses_spec(base, checked) || expr_uses_spec(index, checked)
+        }
+        ExprKind::FieldAccess { base, .. } => expr_uses_spec(base, checked),
+        ExprKind::ArrayLit(es) => es.iter().any(|e| expr_uses_spec(e, checked)),
+        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_spec(e, checked)),
+        ExprKind::EnumLit { payload: Some(p), .. } => expr_uses_spec(p, checked),
+        ExprKind::Match { scrutinee, arms } => {
+            expr_uses_spec(scrutinee, checked)
+                || arms.iter().any(|a| expr_uses_spec(&a.body, checked))
+        }
+        ExprKind::If { cond, then_branch, else_branch } => {
+            expr_uses_spec(cond, checked)
+                || then_branch.tail.as_ref().is_some_and(|t| expr_uses_spec(t, checked))
+                || else_branch
+                    .as_ref()
+                    .and_then(|b| b.tail.as_ref())
+                    .is_some_and(|t| expr_uses_spec(t, checked))
+        }
+        _ => false,
+    }
+}

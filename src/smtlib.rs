@@ -128,6 +128,15 @@ fn collect_formula_vars(f: &Formula, ints: &mut BTreeSet<String>, bools: &mut BT
             collect_formula_vars(a, ints, bools);
             collect_formula_vars(b, ints, bools);
         }
+        Formula::Forall { var, lo, hi, body } => {
+            collect_term_vars(lo, ints, bools);
+            collect_term_vars(hi, ints, bools);
+            let had = ints.contains(var);
+            collect_formula_vars(body, ints, bools);
+            if !had {
+                ints.remove(var);
+            }
+        }
     }
 }
 
@@ -185,6 +194,13 @@ fn fmt_formula(f: &Formula) -> String {
             }
         }
         Formula::Implies(a, b) => format!("(=> {} {})", fmt_formula(a), fmt_formula(b)),
+        Formula::Forall { var, lo, hi, body } => format!(
+            "(forall (({v} Int)) (=> (and (<= {lo} {v}) (< {v} {hi})) {body}))",
+            v = sanitize_sym(var),
+            lo = fmt_term(lo),
+            hi = fmt_term(hi),
+            body = fmt_formula(body)
+        ),
     }
 }
 

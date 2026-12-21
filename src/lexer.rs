@@ -12,6 +12,11 @@ pub enum TokenKind {
     Pub,
     Spec,
     Struct,
+    Enum,
+    Match,
+    For,
+    In,
+    Forall,
     Import,
     Let,
     Mut,
@@ -33,8 +38,11 @@ pub enum TokenKind {
     As,
 
     // Operators
-    Implies, // ==>
-    EqEq,    // ==
+    Implies,    // ==>
+    FatArrow,   // =>
+    ColonColon, // ::
+    DotDot,     // ..
+    EqEq,       // ==
     BangEq,  // !=
     LtEq,    // <=
     GtEq,    // >=
@@ -284,6 +292,11 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
                 "pub" => TokenKind::Pub,
                 "spec" => TokenKind::Spec,
                 "struct" => TokenKind::Struct,
+                "enum" => TokenKind::Enum,
+                "match" => TokenKind::Match,
+                "for" => TokenKind::For,
+                "in" => TokenKind::In,
+                "forall" => TokenKind::Forall,
                 "import" => TokenKind::Import,
                 "let" => TokenKind::Let,
                 "mut" => TokenKind::Mut,
@@ -325,6 +338,9 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
 
         // 2-char operators
         let two = match (ch, peek(pos + 1)) {
+            ('=', Some('>')) => Some(TokenKind::FatArrow),
+            (':', Some(':')) => Some(TokenKind::ColonColon),
+            ('.', Some('.')) => Some(TokenKind::DotDot),
             ('=', Some('=')) => Some(TokenKind::EqEq),
             ('!', Some('=')) => Some(TokenKind::BangEq),
             ('<', Some('=')) => Some(TokenKind::LtEq),

@@ -60,7 +60,13 @@ struct LinExpr {
 }
 
 impl LinExpr {
-    fn add_term(&mut self, term: &Term, scale: i128, approx: &mut bool) -> bool {
+    fn add_term(
+        &mut self,
+        term: &Term,
+        scale: i128,
+        approx: &mut bool,
+        nonlin_muls: &mut Vec<(String, Term, Term)>,
+    ) -> bool {
         match term {
             Term::Int(n) => {
                 if let Some(prod) = scale.checked_mul(*n) {
@@ -72,34 +78,40 @@ impl LinExpr {
                 false
             }
             Term::Var(v) => self.add_var(v.clone(), scale),
-            Term::Add(a, b) => self.add_term(a, scale, approx) && self.add_term(b, scale, approx),
+            Term::Add(a, b) => {
+                self.add_term(a, scale, approx, nonlin_muls)
+                    && self.add_term(b, scale, approx, nonlin_muls)
+            }
             Term::Sub(a, b) => {
                 let Some(neg) = scale.checked_neg() else {
                     return false;
                 };
-                self.add_term(a, scale, approx) && self.add_term(b, neg, approx)
+                self.add_term(a, scale, approx, nonlin_muls)
+                    && self.add_term(b, neg, approx, nonlin_muls)
             }
             Term::Neg(a) => {
                 let Some(neg) = scale.checked_neg() else {
                     return false;
                 };
-                self.add_term(a, neg, approx)
+                self.add_term(a, neg, approx, nonlin_muls)
             }
             Term::Mul(a, b) => {
                 if let Term::Int(k) = **a {
                     let Some(s) = scale.checked_mul(k) else {
                         return false;
                     };
-                    return self.add_term(b, s, approx);
+                    return self.add_term(b, s, approx, nonlin_muls);
                 }
                 if let Term::Int(k) = **b {
                     let Some(s) = scale.checked_mul(k) else {
                         return false;
                     };
-                    return self.add_term(a, s, approx);
+                    return self.add_term(a, s, approx, nonlin_muls);
                 }
                 *approx = true;
-                self.add_var(term.to_string(), scale)
+                let key = term.to_string();
+                nonlin_muls.push((key.clone(), (**a).clone(), (**b).clone()));
+                self.add_var(key, scale)
             }
             other => self.add_var(other.to_string(), scale),
         }
@@ -119,9 +131,15 @@ impl LinExpr {
     }
 }
 
-fn make_ineq(a: &Term, b: &Term, strict_offset: i128, approx: &mut bool) -> Option<LinearIneq> {
+fn make_ineq(
+    a: &Term,
+    b: &Term,
+    strict_offset: i128,
+    approx: &mut bool,
+    nonlin_muls: &mut Vec<(String, Term, Term)>,
+) -> Option<LinearIneq> {
     let mut expr = LinExpr::default();
-    if !expr.add_term(a, 1, approx) || !expr.add_term(b, -1, approx) {
+    if !expr.add_term(a, 1, approx, nonlin_muls) || !expr.add_term(b, -1, approx, nonlin_muls) {
         return None;
     }
     let rhs = strict_offset.checked_sub(expr.constant)?;
@@ -133,10 +151,45 @@ fn make_ineq(a: &Term, b: &Term, strict_offset: i128, approx: &mut bool) -> Opti
     .normalize()
 }
 
+fn eval_interval(
+    term: &Term,
+    bounds: &BTreeMap<String, (Option<i128>, Option<i128>)>,
+) -> (Option<i128>, Option<i128>) {
+    match term {
+        Term::Int(n) => (Some(*n), Some(*n)),
+        Term::Var(v) => bounds.get(v).copied().unwrap_or((None, None)),
+        Term::Neg(a) => {
+            let (lo, hi) = eval_interval(a, bounds);
+            (hi.and_then(|h| h.checked_neg()), lo.and_then(|l| l.checked_neg()))
+        }
+        Term::Add(a, b) => {
+            let (la, ha) = eval_interval(a, bounds);
+            let (lb, hb) = eval_interval(b, bounds);
+            (
+                la.zip(lb).and_then(|(x, y)| x.checked_add(y)),
+                ha.zip(hb).and_then(|(x, y)| x.checked_add(y)),
+            )
+        }
+        Term::Sub(a, b) => {
+            let (la, ha) = eval_interval(a, bounds);
+            let (lb, hb) = eval_interval(b, bounds);
+            (
+                la.zip(hb).and_then(|(x, y)| x.checked_sub(y)),
+                ha.zip(lb).and_then(|(x, y)| x.checked_sub(y)),
+            )
+        }
+        other => bounds
+            .get(&other.to_string())
+            .copied()
+            .unwrap_or((None, None)),
+    }
+}
+
 pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
     let mut bool_pos: HashMap<String, bool> = HashMap::new();
     let mut ineqs: Vec<LinearIneq> = Vec::new();
     let mut approx = initial_approx;
+    let mut nonlin_muls: Vec<(String, Term, Term)> = Vec::new();
 
     for lit in lits {
         match lit {
@@ -162,26 +215,26 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
                     approx = true;
                 }
             }
-            Formula::Le(a, b) => match make_ineq(a, b, 0, &mut approx) {
+            Formula::Le(a, b) => match make_ineq(a, b, 0, &mut approx, &mut nonlin_muls) {
                 Some(i) => ineqs.push(i),
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
-            Formula::Lt(a, b) => match make_ineq(a, b, -1, &mut approx) {
+            Formula::Lt(a, b) => match make_ineq(a, b, -1, &mut approx, &mut nonlin_muls) {
                 Some(i) => ineqs.push(i),
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
-            Formula::Ge(a, b) => match make_ineq(b, a, 0, &mut approx) {
+            Formula::Ge(a, b) => match make_ineq(b, a, 0, &mut approx, &mut nonlin_muls) {
                 Some(i) => ineqs.push(i),
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
-            Formula::Gt(a, b) => match make_ineq(b, a, -1, &mut approx) {
+            Formula::Gt(a, b) => match make_ineq(b, a, -1, &mut approx, &mut nonlin_muls) {
                 Some(i) => ineqs.push(i),
                 None => return BranchRes::Unknown("arithmetic overflow in solver".into()),
             },
             Formula::Eq(a, b) => {
                 match (
-                    make_ineq(a, b, 0, &mut approx),
-                    make_ineq(b, a, 0, &mut approx),
+                    make_ineq(a, b, 0, &mut approx, &mut nonlin_muls),
+                    make_ineq(b, a, 0, &mut approx, &mut nonlin_muls),
                 ) {
                     (Some(i1), Some(i2)) => {
                         ineqs.push(i1);
@@ -196,8 +249,43 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
                 }
                 approx = true;
             }
-            Formula::Or(_) | Formula::And(_) | Formula::Implies(_, _) => {
+            Formula::Or(_) | Formula::And(_) | Formula::Implies(_, _) | Formula::Forall { .. } => {
                 approx = true;
+            }
+        }
+    }
+
+    // Minimal congruence closure for array reads: if `i == j` is asserted in `lits`,
+    // then `arr[i] == arr[j]` for any reads of the same array `arr` appearing in `lits`.
+    let mut eq_pairs: Vec<(String, String)> = Vec::new();
+    let mut reads: Vec<(String, String)> = Vec::new(); // (arr_key, idx_key)
+    for lit in lits {
+        if let Formula::Eq(a, b) = lit {
+            if let (Term::Var(va), Term::Var(vb)) = (a, b) {
+                eq_pairs.push((va.clone(), vb.clone()));
+            }
+        }
+        collect_select_reads(lit, &mut reads);
+    }
+    if !eq_pairs.is_empty() && reads.len() > 1 {
+        for (a1, i1) in &reads {
+            for (a2, i2) in &reads {
+                if a1 == a2 && i1 != i2 {
+                    let same = eq_pairs
+                        .iter()
+                        .any(|(x, y)| (x == i1 && y == i2) || (x == i2 && y == i1));
+                    if same {
+                        let t1 = Term::Var(format!("{}[{}]", a1, i1));
+                        let t2 = Term::Var(format!("{}[{}]", a2, i2));
+                        if let (Some(q1), Some(q2)) = (
+                            make_ineq(&t1, &t2, 0, &mut approx, &mut nonlin_muls),
+                            make_ineq(&t2, &t1, 0, &mut approx, &mut nonlin_muls),
+                        ) {
+                            ineqs.push(q1);
+                            ineqs.push(q2);
+                        }
+                    }
+                }
             }
         }
     }
@@ -225,6 +313,37 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
                 if l > h {
                     return BranchRes::Unsat;
                 }
+            }
+        }
+    }
+
+    // Sound interval bounds for non-linear multiplications `a * b`
+    if !nonlin_muls.is_empty() {
+        for (prod_key, a_term, b_term) in nonlin_muls {
+            let (la, ha) = eval_interval(&a_term, &bounds);
+            let (lb, hb) = eval_interval(&b_term, &bounds);
+            if let (Some(la), Some(ha), Some(lb), Some(hb)) = (la, ha, lb, hb) {
+                if let (Some(c1), Some(c2), Some(c3), Some(c4)) = (
+                    la.checked_mul(lb),
+                    la.checked_mul(hb),
+                    ha.checked_mul(lb),
+                    ha.checked_mul(hb),
+                ) {
+                    let min_p = c1.min(c2).min(c3).min(c4);
+                    let max_p = c1.max(c2).max(c3).max(c4);
+                    let mut lo_c = BTreeMap::new();
+                    lo_c.insert(prod_key.clone(), -1);
+                    if let Some(neg_min) = min_p.checked_neg() {
+                        ineqs.push(LinearIneq { coeffs: lo_c, rhs: neg_min });
+                    }
+                    let mut hi_c = BTreeMap::new();
+                    hi_c.insert(prod_key, 1);
+                    ineqs.push(LinearIneq { coeffs: hi_c, rhs: max_p });
+                }
+            } else if la.is_some_and(|x| x >= 0) && lb.is_some_and(|y| y >= 0) {
+                let mut lo_c = BTreeMap::new();
+                lo_c.insert(prod_key, -1);
+                ineqs.push(LinearIneq { coeffs: lo_c, rhs: 0 });
             }
         }
     }
@@ -434,4 +553,55 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
         }
     }
     BranchRes::Sat(ce)
+}
+
+fn collect_select_reads(f: &Formula, out: &mut Vec<(String, String)>) {
+    match f {
+        Formula::Eq(a, b)
+        | Formula::Ne(a, b)
+        | Formula::Lt(a, b)
+        | Formula::Le(a, b)
+        | Formula::Gt(a, b)
+        | Formula::Ge(a, b) => {
+            collect_term_reads(a, out);
+            collect_term_reads(b, out);
+        }
+        Formula::Not(a) => collect_select_reads(a, out),
+        Formula::And(vs) | Formula::Or(vs) => {
+            for v in vs {
+                collect_select_reads(v, out);
+            }
+        }
+        Formula::Implies(a, b) => {
+            collect_select_reads(a, out);
+            collect_select_reads(b, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_term_reads(t: &Term, out: &mut Vec<(String, String)>) {
+    match t {
+        Term::Select(a, i) => {
+            let pair = (a.to_string(), i.to_string());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+            collect_term_reads(a, out);
+            collect_term_reads(i, out);
+        }
+        Term::Add(a, b) | Term::Sub(a, b) | Term::Mul(a, b) | Term::Div(a, b) | Term::Mod(a, b) => {
+            collect_term_reads(a, out);
+            collect_term_reads(b, out);
+        }
+        Term::Neg(a) | Term::Len(a) | Term::Tag(a) | Term::Payload(a) | Term::Field(a, _) => {
+            collect_term_reads(a, out);
+        }
+        Term::Ite(c, th, el) => {
+            collect_select_reads(c, out);
+            collect_term_reads(th, out);
+            collect_term_reads(el, out);
+        }
+        _ => {}
+    }
 }

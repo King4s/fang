@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::formula::{Formula, Term, VerificationCondition};
 use crate::linear::{solve_conjunction, BranchRes};
+use crate::quant::{collect_candidates, extract_and_skolemize, subst_formula};
 use crate::smtlib;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,25 +44,116 @@ pub fn prove_vc(vc: &VerificationCondition, mode: SolverMode) -> ProofOutcome {
 
 /// Refute `premises ∧ ¬goal`. If every disjunctive branch is UNSAT, the VC is proved.
 pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
+    let mut raw_conjuncts = vc.premises.clone();
+    raw_conjuncts.push(Formula::not(vc.goal.clone()));
+
+    // 1. Skolemize negative `forall`s and extract positive `forall`s BEFORE lifting
+    //    so `Store`/`Select`/`Ite` rewrites see Skolem constants directly.
+    let mut sk_counter = 0usize;
+    let mut skolem_vars = Vec::new();
+    let mut pos_foralls = Vec::new();
+    let skolemized_raw = extract_and_skolemize(
+        Formula::And(raw_conjuncts),
+        false,
+        &mut sk_counter,
+        &mut skolem_vars,
+        &mut pos_foralls,
+    );
+
     let mut ctx = LiftCtx::default();
-    let mut conjuncts = Vec::with_capacity(vc.premises.len() + 1);
-    for p in &vc.premises {
-        conjuncts.push(ctx.lift_formula(p));
-    }
-    conjuncts.push(ctx.lift_formula(&Formula::not(vc.goal.clone())));
-    conjuncts.extend(ctx.extra);
+    let mut base_lifted = vec![ctx.lift_formula(&skolemized_raw)];
+    base_lifted.extend(ctx.extra);
+    let base_nnf = simplify(to_nnf(Formula::And(base_lifted.clone()), false));
 
-    let full = Formula::And(conjuncts);
-    let nnf = simplify(to_nnf(full, false));
-
-    let mut solver = DpllSolver {
+    // 2. Fast path: try proving without instantiating any positive `forall` axioms.
+    let mut fast_solver = DpllSolver {
         branches: 0,
-        max_branches: 512,
-        has_approx: ctx.has_approx,
+        max_branches: 4096,
+        has_approx: ctx.has_approx || !pos_foralls.is_empty(),
     };
-    match solver.check(nnf) {
+    let fast_res = fast_solver.check(base_nnf);
+    if matches!(fast_res, BranchRes::Unsat) || pos_foralls.is_empty() {
+        return match fast_res {
+            BranchRes::Unsat => ProofOutcome::Proved,
+            BranchRes::Sat(model) => ProofOutcome::Refuted {
+                counterexample: model,
+            },
+            BranchRes::Unknown(reason) => ProofOutcome::Unknown { reason },
+        };
+    }
+
+    // 3. Targeted quantifier instantiation: try Skolem constants first (avoids branch explosion).
+    let try_with_terms = |cands: &[Term]| -> BranchRes {
+        let mut all = base_lifted.clone();
+        let mut has_approx = ctx.has_approx;
+        for (var, lo, hi, body) in &pos_foralls {
+            let finite_range = match (lo, hi) {
+                (Term::Int(a), Term::Int(b)) if *b >= *a && (*b - *a) <= 16 => Some((*a, *b)),
+                _ => None,
+            };
+            if let Some((a, b)) = finite_range {
+                for k in a..b {
+                    let mut lctx = LiftCtx::default();
+                    let inst = subst_formula(body, var, &Term::Int(k));
+                    all.push(lctx.lift_formula(&inst));
+                    all.extend(lctx.extra);
+                    if lctx.has_approx {
+                        has_approx = true;
+                    }
+                }
+            } else {
+                has_approx = true;
+            }
+            for cand in cands {
+                let mut lctx = LiftCtx::default();
+                let inst = Formula::implies(
+                    Formula::And(vec![
+                        Formula::Le(lo.clone(), cand.clone()),
+                        Formula::Lt(cand.clone(), hi.clone()),
+                    ]),
+                    subst_formula(body, var, cand),
+                );
+                all.push(lctx.lift_formula(&inst));
+                all.extend(lctx.extra);
+                if lctx.has_approx {
+                    has_approx = true;
+                }
+            }
+        }
+        let nnf = simplify(to_nnf(Formula::And(all), false));
+        let mut solver = DpllSolver {
+            branches: 0,
+            max_branches: 4096,
+            has_approx,
+        };
+        solver.check(nnf)
+    };
+
+    if !skolem_vars.is_empty() {
+        let sk_res = try_with_terms(&skolem_vars);
+        if matches!(sk_res, BranchRes::Unsat) {
+            return ProofOutcome::Proved;
+        }
+    }
+
+    // 4. Fallback: instantiate at all collected candidate terms.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut candidates = Vec::new();
+    for sk in &skolem_vars {
+        if seen.insert(sk.to_string()) {
+            candidates.push(sk.clone());
+        }
+    }
+    collect_candidates(&skolemized_raw, &mut seen, &mut candidates);
+    if seen.insert("0".into()) {
+        candidates.push(Term::Int(0));
+    }
+
+    match try_with_terms(&candidates) {
         BranchRes::Unsat => ProofOutcome::Proved,
-        BranchRes::Sat(model) => ProofOutcome::Refuted { counterexample: model },
+        BranchRes::Sat(model) => ProofOutcome::Refuted {
+            counterexample: model,
+        },
         BranchRes::Unknown(reason) => ProofOutcome::Unknown { reason },
     }
 }
@@ -71,6 +163,7 @@ struct LiftCtx {
     next_id: usize,
     extra: Vec<Formula>,
     div_cache: HashMap<(Term, Term), (Term, Term)>,
+    ite_cache: HashMap<(Formula, Term, Term), Term>,
     has_approx: bool,
 }
 
@@ -97,6 +190,12 @@ impl LiftCtx {
             Formula::Implies(a, b) => {
                 Formula::implies(self.lift_formula(a), self.lift_formula(b))
             }
+            Formula::Forall { var, lo, hi, body } => Formula::Forall {
+                var: var.clone(),
+                lo: self.lift_term(lo),
+                hi: self.lift_term(hi),
+                body: Box::new(self.lift_formula(body)),
+            },
         }
     }
 
@@ -107,22 +206,75 @@ impl LiftCtx {
             Term::Sub(a, b) => Term::sub(self.lift_term(a), self.lift_term(b)),
             Term::Mul(a, b) => Term::mul(self.lift_term(a), self.lift_term(b)),
             Term::Neg(a) => Term::neg(self.lift_term(a)),
-            Term::Len(a) => {
-                if let Term::Ite(c, th, el) = a.as_ref() {
+            Term::Len(a) => match a.as_ref() {
+                Term::Store(base, _, _) => self.lift_term(&Term::Len(base.clone())),
+                Term::Ite(c, th, el) => {
                     let lifted_ite = Term::Ite(
                         c.clone(),
                         Box::new(Term::Len(th.clone())),
                         Box::new(Term::Len(el.clone())),
                     );
                     self.lift_term(&lifted_ite)
-                } else {
-                    Term::Len(Box::new(self.lift_term(a)))
                 }
-            }
-            Term::Field(a, fld) => Term::Field(Box::new(self.lift_term(a)), fld.clone()),
-            Term::Select(a, i) => {
-                Term::Select(Box::new(self.lift_term(a)), Box::new(self.lift_term(i)))
-            }
+                _ => Term::Len(Box::new(self.lift_term(a))),
+            },
+            Term::Field(a, fld) => match a.as_ref() {
+                Term::Ite(c, th, el) => {
+                    let rw = Term::Ite(
+                        c.clone(),
+                        Box::new(Term::Field(th.clone(), fld.clone())),
+                        Box::new(Term::Field(el.clone(), fld.clone())),
+                    );
+                    self.lift_term(&rw)
+                }
+                _ => Term::Field(Box::new(self.lift_term(a)), fld.clone()),
+            },
+            Term::Select(a, j) => match a.as_ref() {
+                Term::Store(base, i, v) => {
+                    let rw = Term::Ite(
+                        Box::new(Formula::Eq(i.as_ref().clone(), j.as_ref().clone())),
+                        v.clone(),
+                        Box::new(Term::Select(base.clone(), j.clone())),
+                    );
+                    self.lift_term(&rw)
+                }
+                Term::Ite(c, th, el) => {
+                    let rw = Term::Ite(
+                        c.clone(),
+                        Box::new(Term::Select(th.clone(), j.clone())),
+                        Box::new(Term::Select(el.clone(), j.clone())),
+                    );
+                    self.lift_term(&rw)
+                }
+                _ => Term::Select(Box::new(self.lift_term(a)), Box::new(self.lift_term(j))),
+            },
+            Term::Store(a, i, v) => Term::Store(
+                Box::new(self.lift_term(a)),
+                Box::new(self.lift_term(i)),
+                Box::new(self.lift_term(v)),
+            ),
+            Term::Tag(a) => match a.as_ref() {
+                Term::Ite(c, th, el) => {
+                    let rw = Term::Ite(
+                        c.clone(),
+                        Box::new(Term::Tag(th.clone())),
+                        Box::new(Term::Tag(el.clone())),
+                    );
+                    self.lift_term(&rw)
+                }
+                _ => Term::Tag(Box::new(self.lift_term(a))),
+            },
+            Term::Payload(a) => match a.as_ref() {
+                Term::Ite(c, th, el) => {
+                    let rw = Term::Ite(
+                        c.clone(),
+                        Box::new(Term::Payload(th.clone())),
+                        Box::new(Term::Payload(el.clone())),
+                    );
+                    self.lift_term(&rw)
+                }
+                _ => Term::Payload(Box::new(self.lift_term(a))),
+            },
             Term::App(name, args) => {
                 Term::App(name.clone(), args.iter().map(|x| self.lift_term(x)).collect())
             }
@@ -130,11 +282,19 @@ impl LiftCtx {
                 let lc = self.lift_formula(c);
                 let lt = self.lift_term(th);
                 let le = self.lift_term(el);
+                if lt == le {
+                    return lt;
+                }
+                let key = (lc.clone(), lt.clone(), le.clone());
+                if let Some(cached) = self.ite_cache.get(&key) {
+                    return cached.clone();
+                }
                 let v = self.fresh_var("ite");
-                self.extra
-                    .push(Formula::implies(lc.clone(), Formula::Eq(v.clone(), lt)));
-                self.extra
-                    .push(Formula::implies(Formula::not(lc), Formula::Eq(v.clone(), le)));
+                self.extra.push(Formula::Or(vec![
+                    Formula::And(vec![lc.clone(), Formula::Eq(v.clone(), lt)]),
+                    Formula::And(vec![Formula::not(lc), Formula::Eq(v.clone(), le)]),
+                ]));
+                self.ite_cache.insert(key, v.clone());
                 v
             }
             Term::Div(a, b) | Term::Mod(a, b) => {
@@ -218,6 +378,7 @@ fn to_nnf(f: Formula, neg: bool) -> Formula {
         (Formula::Gt(a, b), true) => Formula::Le(a, b),
         (Formula::Ge(a, b), true) => Formula::Lt(a, b),
         (Formula::Atom(s), true) => Formula::not(Formula::Atom(s)),
+        (other @ Formula::Forall { .. }, true) => Formula::not(other),
         (other, false) => other,
     }
 }
@@ -286,7 +447,17 @@ impl DpllSolver {
             return BranchRes::Unsat;
         }
 
-        if let Some(first_or) = disjuncts.pop() {
+        // Drop any disjunction already satisfied by a literal in `lits`.
+        disjuncts.retain(|or_clause| !or_clause.iter().any(|d| lits.contains(d)));
+
+        if !disjuncts.is_empty() {
+            let min_idx = disjuncts
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, d)| d.len())
+                .map(|(i, _)| i)
+                .unwrap();
+            let first_or = disjuncts.swap_remove(min_idx);
             let mut unknown = None;
             let rest = Formula::And(disjuncts.into_iter().map(Formula::Or).collect());
             for branch in first_or {

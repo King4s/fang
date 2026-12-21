@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::ast::{BinOp, Block, CheckedProgram, Expr, ExprKind, Stmt, Type, UnOp};
+use crate::ast::{BinOp, Block, CheckedProgram, Expr, ExprKind, MatchPattern, Stmt, Type, UnOp};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -10,6 +10,11 @@ pub enum Value {
     Unit,
     Array(Vec<Value>),
     Struct(HashMap<String, Value>),
+    Enum {
+        enum_name: String,
+        variant: String,
+        payload: Option<Box<Value>>,
+    },
 }
 
 impl Value {
@@ -36,6 +41,14 @@ impl Value {
                 format!("[{}]", s.join(", "))
             }
             Value::Struct(fields) => format!("{:?}", fields),
+            Value::Enum {
+                enum_name,
+                variant,
+                payload,
+            } => match payload {
+                Some(p) => format!("{}::{}({})", enum_name, variant, p.display()),
+                None => format!("{}::{}", enum_name, variant),
+            },
         }
     }
 }
@@ -172,6 +185,48 @@ impl<'a> Interp<'a> {
                             elems[idx as usize] = val;
                         }
                         other => return Err(format!("cannot index-assign {:?}", other)),
+                    }
+                }
+                Stmt::FieldAssign {
+                    target,
+                    field,
+                    value,
+                    ..
+                } => {
+                    let val = self.eval_expr(value, env)?;
+                    let st = env
+                        .get_mut(target)
+                        .ok_or_else(|| format!("unbound variable '{}'", target))?;
+                    match st {
+                        Value::Struct(map) => {
+                            map.insert(field.clone(), val);
+                        }
+                        other => return Err(format!("cannot field-assign {:?}", other)),
+                    }
+                }
+                Stmt::For {
+                    var,
+                    start,
+                    end,
+                    body,
+                    ..
+                } => {
+                    let s = self.eval_expr(start, env)?.as_int()?;
+                    let e = self.eval_expr(end, env)?.as_int()?;
+                    let prev = env.get(var).cloned();
+                    let mut i = s;
+                    while i < e {
+                        self.tick()?;
+                        env.insert(var.clone(), Value::Int(i));
+                        if let Flow::Return(v) = self.eval_block(body, env)? {
+                            return Ok(Flow::Return(v));
+                        }
+                        i += 1;
+                    }
+                    if let Some(old) = prev {
+                        env.insert(var.clone(), old);
+                    } else {
+                        env.remove(var);
                     }
                 }
                 Stmt::While { cond, body, .. } => {
@@ -338,6 +393,61 @@ impl<'a> Interp<'a> {
                 }
                 self.call_fn(callee, &mut vals, args, env)
             }
+            ExprKind::EnumLit {
+                enum_name,
+                variant,
+                payload,
+            } => {
+                let pv = match payload {
+                    Some(e) => Some(Box::new(self.eval_expr(e, env)?)),
+                    None => None,
+                };
+                Ok(Value::Enum {
+                    enum_name: enum_name.clone(),
+                    variant: variant.clone(),
+                    payload: pv,
+                })
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let sv = self.eval_expr(scrutinee, env)?;
+                let (en, var, pl) = match sv {
+                    Value::Enum {
+                        enum_name,
+                        variant,
+                        payload,
+                    } => (enum_name, variant, payload),
+                    other => return Err(format!("match requires enum, got {:?}", other)),
+                };
+                for arm in arms {
+                    match &arm.pattern {
+                        MatchPattern::Wildcard => {
+                            return self.eval_expr(&arm.body, env);
+                        }
+                        MatchPattern::Variant {
+                            enum_name,
+                            variant,
+                            binding,
+                        } if enum_name == &en && variant == &var => {
+                            let prev = binding.as_ref().and_then(|b| env.get(b).cloned());
+                            if let (Some(b), Some(pv)) = (binding, pl) {
+                                env.insert(b.clone(), *pv);
+                            }
+                            let out = self.eval_expr(&arm.body, env);
+                            if let Some(b) = binding {
+                                if let Some(old) = prev {
+                                    env.insert(b.clone(), old);
+                                } else {
+                                    env.remove(b);
+                                }
+                            }
+                            return out;
+                        }
+                        _ => {}
+                    }
+                }
+                Err(format!("non-exhaustive match on {}::{}", en, var))
+            }
+            ExprKind::Forall { .. } => Ok(Value::Bool(true)),
             ExprKind::Index { base, index } => {
                 let bv = self.eval_expr(base, env)?;
                 let idx = self.eval_expr(index, env)?.as_int()?;

@@ -1,0 +1,65 @@
+import "std/option.fg";
+import "std/math.fg";
+
+struct Counter {
+    val: i64,
+    limit: i64,
+}
+
+// Non-linear multiplication overflow proof via interval arithmetic!
+#[total]
+pub fn rect_area(w: u32, h: u32) -> u32
+    requires { w <= 10000 && h <= 10000 }
+{
+    w * h
+}
+
+// Verified linear search returning an enum (`OptionUsize`) matched exhaustively.
+#[total]
+pub fn find_index(buf: &[i64], target: i64) -> OptionUsize {
+    for i in 0..buf.len() {
+        if buf[i] == target {
+            return OptionUsize::Some(i);
+        }
+    }
+    OptionUsize::None
+}
+
+// Struct field mutation checked against `limit`.
+#[total]
+pub fn bump_counter(start: i64, limit: i64) -> i64
+    requires { start >= 0 && limit >= start && limit <= 1000 }
+    ensures { result <= limit }
+{
+    let mut c = Counter { val: start, limit: limit };
+    if c.val < c.limit {
+        c.val = c.val + 1;
+    }
+    c.val
+}
+
+#[test]
+fn test_option_and_area() {
+    let area = rect_area(120, 40);
+    assert { area >= 0 };
+
+    let nums: [i64; 4] = [10, 25, 42, 99];
+    let found = find_index(nums, 42);
+    let idx = unwrap_or_usize(found, 999);
+    let _c = bump_counter(5, 10);
+    if idx <= 1000 {
+        let _m = clamp_i64(idx as i64, 0, 10);
+    }
+}
+
+fn main() {
+    let nums: [i64; 4] = [10, 25, 42, 99];
+    println("Rectangle area 120x40:");
+    println(rect_area(120, 40));
+    println("Index of 42:");
+    println(unwrap_or_usize(find_index(nums, 42), 999));
+    println("Index of 777 (missing -> 999):");
+    println(unwrap_or_usize(find_index(nums, 777), 999));
+    println("Bumped counter (5, limit 10):");
+    println(bump_counter(5, 10));
+}

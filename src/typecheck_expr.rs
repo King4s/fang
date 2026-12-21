@@ -1,4 +1,6 @@
-use crate::ast::{BinOp, Diagnostic, Expr, ExprKind, Param, Span, Type, UnOp};
+use std::collections::HashSet;
+
+use crate::ast::{BinOp, Diagnostic, Expr, ExprKind, MatchPattern, Param, Span, Type, UnOp};
 use crate::typecheck::{block_always_returns, TypeChecker};
 
 impl TypeChecker {
@@ -102,6 +104,179 @@ impl TypeChecker {
                 }
             }
             ExprKind::Call { callee, args } => self.check_call(callee, args, expr.span),
+            ExprKind::EnumLit {
+                enum_name,
+                variant,
+                payload,
+            } => {
+                if let Some(edef) = self.enum_map.get(enum_name).cloned() {
+                    if let Some(vdef) = edef.variants.iter().find(|v| v.name == *variant) {
+                        match (&vdef.payload, payload) {
+                            (Some(pty), Some(pexpr)) => {
+                                let found = self.check_expr(pexpr, Some(pty));
+                                self.expect_type(&found, pty, pexpr.span, "enum variant payload");
+                            }
+                            (None, None) => {}
+                            (Some(pty), None) => {
+                                self.errors.push(Diagnostic::error(
+                                    "E0247",
+                                    format!("variant '{}::{}' requires a payload of type {}", enum_name, variant, pty),
+                                    expr.span,
+                                ));
+                            }
+                            (None, Some(pexpr)) => {
+                                self.check_expr(pexpr, None);
+                                self.errors.push(Diagnostic::error(
+                                    "E0247",
+                                    format!("variant '{}::{}' does not take a payload", enum_name, variant),
+                                    pexpr.span,
+                                ));
+                            }
+                        }
+                    } else {
+                        self.errors.push(Diagnostic::error(
+                            "E0248",
+                            format!("enum '{}' has no variant '{}'", enum_name, variant),
+                            expr.span,
+                        ));
+                    }
+                    Type::Enum(enum_name.clone())
+                } else {
+                    self.errors.push(Diagnostic::error(
+                        "E0205",
+                        format!("unknown enum '{}'", enum_name),
+                        expr.span,
+                    ));
+                    Type::Enum(enum_name.clone())
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let sty = self.check_expr(scrutinee, None);
+                let ename = match &sty {
+                    Type::Enum(n) => n.clone(),
+                    other => {
+                        self.errors.push(Diagnostic::error(
+                            "E0249",
+                            format!("match requires an enum value, found {}", other),
+                            scrutinee.span,
+                        ));
+                        return Type::Unit;
+                    }
+                };
+                let edef = self.enum_map.get(&ename).cloned();
+                let mut covered = HashSet::new();
+                let mut has_wildcard = false;
+                let mut arm_ty: Option<Type> = None;
+
+                for arm in arms {
+                    self.push_scope();
+                    match &arm.pattern {
+                        MatchPattern::Wildcard => has_wildcard = true,
+                        MatchPattern::Variant {
+                            enum_name,
+                            variant,
+                            binding,
+                        } => {
+                            if enum_name != &ename {
+                                self.errors.push(Diagnostic::error(
+                                    "E0250",
+                                    format!(
+                                        "match pattern enum '{}' does not match scrutinee enum '{}'",
+                                        enum_name, ename
+                                    ),
+                                    arm.span,
+                                ));
+                            } else if let Some(vdef) = edef
+                                .as_ref()
+                                .and_then(|d| d.variants.iter().find(|v| v.name == *variant))
+                            {
+                                covered.insert(variant.clone());
+                                match (&vdef.payload, binding) {
+                                    (Some(pty), Some(b)) => {
+                                        self.define(b.clone(), pty.clone(), false);
+                                    }
+                                    (None, Some(_)) => {
+                                        self.errors.push(Diagnostic::error(
+                                            "E0247",
+                                            format!("variant '{}::{}' has no payload to bind", ename, variant),
+                                            arm.span,
+                                        ));
+                                    }
+                                    _ => {}
+                                }
+                            } else {
+                                self.errors.push(Diagnostic::error(
+                                    "E0248",
+                                    format!("enum '{}' has no variant '{}'", ename, variant),
+                                    arm.span,
+                                ));
+                            }
+                        }
+                    }
+                    let cur_ty = self.check_expr(&arm.body, expected.or(arm_ty.as_ref()));
+                    self.pop_scope();
+                    if let Some(prev) = &arm_ty {
+                        if prev != &cur_ty {
+                            self.errors.push(Diagnostic::error(
+                                "E0217",
+                                format!("match arms have incompatible types: {} vs {}", prev, cur_ty),
+                                arm.span,
+                            ));
+                        }
+                    } else {
+                        arm_ty = Some(cur_ty);
+                    }
+                }
+
+                if !has_wildcard {
+                    if let Some(d) = edef {
+                        let missing: Vec<String> = d
+                            .variants
+                            .iter()
+                            .filter(|v| !covered.contains(&v.name))
+                            .map(|v| format!("{}::{}", ename, v.name))
+                            .collect();
+                        if !missing.is_empty() {
+                            self.errors.push(Diagnostic::error(
+                                "E0244",
+                                format!("non-exhaustive match; missing variant(s): {}", missing.join(", ")),
+                                expr.span,
+                            ));
+                        }
+                    }
+                }
+                arm_ty.unwrap_or(Type::Unit)
+            }
+            ExprKind::Forall { var, lo, hi, body } => {
+                if !self.in_spec {
+                    self.errors.push(Diagnostic::error(
+                        "E0245",
+                        "'forall' is only allowed inside contracts/specs",
+                        expr.span,
+                    ));
+                }
+                let lt = self.check_expr(lo, None);
+                let ht = self.check_expr(hi, Some(&lt));
+                let iter_ty = if matches!(lo.kind, ExprKind::IntLit(_)) && ht.is_int() {
+                    self.expr_types.insert(lo.id, ht.clone());
+                    ht.clone()
+                } else {
+                    lt
+                };
+                if !iter_ty.is_int() || iter_ty != ht {
+                    self.errors.push(Diagnostic::error(
+                        "E0246",
+                        format!("forall range requires matching integer bounds, found {} and {}", iter_ty, ht),
+                        expr.span,
+                    ));
+                }
+                self.push_scope();
+                self.define(var.clone(), iter_ty, false);
+                let bty = self.check_expr(body, Some(&Type::Bool));
+                self.expect_type(&bty, &Type::Bool, body.span, "forall body");
+                self.pop_scope();
+                Type::Bool
+            }
             ExprKind::Index { base, index } => {
                 let bty = self.check_expr(base, None);
                 let ity = self.check_expr(index, Some(&Type::Usize));
@@ -368,6 +543,10 @@ impl TypeChecker {
                 ));
             }
             if let Some(cur) = &self.current_fn {
+                self.call_graph
+                    .entry(cur.name.clone())
+                    .or_default()
+                    .insert(f.name.clone());
                 if cur.name == f.name && cur.attrs.total && !cur.attrs.trusted && !cur.attrs.unproved
                 {
                     self.errors.push(Diagnostic::error(

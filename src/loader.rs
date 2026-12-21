@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ast::{Diagnostic, Program, Span};
 use crate::parser::parse_source_with_ids;
+use crate::stdlib;
 
 /// A merged multi-file Fang program paired with `(display_name, source)` table indexed by `file_id`.
 #[derive(Debug, Clone)]
@@ -52,6 +53,7 @@ pub fn load_program_from_file(entry: &Path) -> Result<LoadedProgram, Vec<Diagnos
         merged: Program {
             imports: Vec::new(),
             structs: Vec::new(),
+            enums: Vec::new(),
             specs: Vec::new(),
             functions: Vec::new(),
         },
@@ -130,15 +132,47 @@ impl Loader {
 
         let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
         for (rel, span) in &prog.imports {
-            let child = base_dir.join(rel);
-            self.load_file(&child, *span);
+            if rel.starts_with("std/") {
+                self.load_stdlib(rel, *span);
+            } else {
+                let child = base_dir.join(rel);
+                self.load_file(&child, *span);
+            }
         }
 
         self.merged.structs.extend(prog.structs);
+        self.merged.enums.extend(prog.enums);
         self.merged.specs.extend(prog.specs);
         self.merged.functions.extend(prog.functions);
 
         self.visiting.remove(&canonical);
         self.visited.insert(canonical);
+    }
+
+    fn load_stdlib(&mut self, name: &str, import_span: Span) {
+        let key = PathBuf::from(format!("__virtual__/{}", name));
+        if self.visited.contains(&key) {
+            return;
+        }
+        let Some(source) = stdlib::lookup(name) else {
+            self.errors.push(Diagnostic::error(
+                "E0404",
+                format!("unknown standard library module '{}'", name),
+                import_span,
+            ));
+            return;
+        };
+        let file_id = self.files.len();
+        self.files.push((name.to_string(), source.to_string()));
+        match parse_source_with_ids(source, file_id, &mut self.next_id) {
+            Ok(prog) => {
+                self.merged.structs.extend(prog.structs);
+                self.merged.enums.extend(prog.enums);
+                self.merged.specs.extend(prog.specs);
+                self.merged.functions.extend(prog.functions);
+                self.visited.insert(key);
+            }
+            Err(d) => self.errors.push(d),
+        }
     }
 }

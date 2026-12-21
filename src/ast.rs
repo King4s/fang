@@ -127,6 +127,7 @@ pub enum Type {
     MutSlice(Box<Type>),
     Array(Box<Type>, usize),
     Struct(String),
+    Enum(String),
 }
 
 impl Type {
@@ -220,7 +221,7 @@ impl fmt::Display for Type {
             Type::Slice(t) => write!(f, "&[{}]", t),
             Type::MutSlice(t) => write!(f, "&mut [{}]", t),
             Type::Array(t, n) => write!(f, "[{}; {}]", t, n),
-            Type::Struct(name) => write!(f, "{}", name),
+            Type::Struct(name) | Type::Enum(name) => write!(f, "{}", name),
         }
     }
 }
@@ -279,9 +280,25 @@ pub struct Function {
 }
 
 #[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub payload: Option<Type>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub is_pub: bool,
+    pub variants: Vec<EnumVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<(String, Span)>,
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub specs: Vec<SpecFn>,
     pub functions: Vec<Function>,
 }
@@ -311,6 +328,20 @@ pub enum Stmt {
         target: String,
         index: Expr,
         value: Expr,
+        span: Span,
+    },
+    FieldAssign {
+        target: String,
+        field: String,
+        value: Expr,
+        span: Span,
+    },
+    For {
+        var: String,
+        start: Expr,
+        end: Expr,
+        invariants: Vec<Expr>,
+        body: Block,
         span: Span,
     },
     While {
@@ -414,6 +445,23 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone)]
+pub enum MatchPattern {
+    Variant {
+        enum_name: String,
+        variant: String,
+        binding: Option<String>,
+    },
+    Wildcard,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: MatchPattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     IntLit(i128),
     BoolLit(bool),
@@ -426,6 +474,21 @@ pub enum ExprKind {
         cond: Box<Expr>,
         then_branch: Block,
         else_branch: Option<Block>,
+    },
+    EnumLit {
+        enum_name: String,
+        variant: String,
+        payload: Option<Box<Expr>>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+    Forall {
+        var: String,
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+        body: Box<Expr>,
     },
     Call {
         callee: String,
@@ -457,6 +520,7 @@ pub struct CheckedProgram {
     pub program: Program,
     pub expr_types: HashMap<usize, Type>,
     pub struct_map: HashMap<String, StructDef>,
+    pub enum_map: HashMap<String, EnumDef>,
     pub spec_map: HashMap<String, SpecFn>,
     pub fn_map: HashMap<String, Function>,
     pub axiom_deps: HashMap<String, Vec<String>>,

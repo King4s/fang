@@ -1,0 +1,371 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fang::ast::CheckedProgram;
+use fang::backend::detect_installed_targets;
+use fang::json::JsonValue;
+use fang::mcp::run_mcp_server;
+use fang::prover::SolverMode;
+use fang::{verify_program, FnStatus, VerificationReport};
+
+use crate::{load_checked, parse_format, parse_solver};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub fn print_help() {
+    println!(
+        "fang {} — Cross-platform, multi-agent verified systems language (inspired by Rattle)
+
+USAGE:
+    fang check       [file.fg] [--format text|json] [--solver builtin|z3|auto] [--emit-smt] [--verbose]
+    fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
+    fang explain     [file.fg] [--format text|json] [--solver builtin|z3|auto]
+    fang build       [file.fg] [-o <out>] [--release] [--target <triple>] [--unproved]
+                               [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
+    fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
+    fang mcp                   Start built-in stdio MCP server (works with any AI client)
+    fang agent-setup [dir]     Generate AGENTS.md, CLAUDE.md, GEMINI.md
+    fang init        <dir>     Scaffold a new Fang project
+    fang targets               List installed rustc targets
+    fang --version
+    fang --help",
+        VERSION
+    );
+}
+
+pub fn cmd_mcp() -> i32 {
+    if let Err(e) = run_mcp_server() {
+        eprintln!("mcp error: {}", e);
+        1
+    } else {
+        0
+    }
+}
+
+pub fn cmd_explain(args: &[String]) -> i32 {
+    let mut file: Option<PathBuf> = None;
+    let mut solver = SolverMode::Builtin;
+    let mut json_mode = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--solver" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("error: --solver requires a value");
+                    return 1;
+                };
+                match parse_solver(val) {
+                    Ok(m) => solver = m,
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        return 1;
+                    }
+                }
+            }
+            "--format" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("error: --format requires text or json");
+                    return 1;
+                };
+                match parse_format(val) {
+                    Ok(j) => json_mode = j,
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        return 1;
+                    }
+                }
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("error: unknown flag '{}'", flag);
+                return 1;
+            }
+            path => file = Some(PathBuf::from(path)),
+        }
+        i += 1;
+    }
+
+    let Ok((entry, _files, checked)) = load_checked(file.as_deref(), json_mode) else {
+        return 1;
+    };
+    let report = verify_program(&checked, solver);
+    if json_mode {
+        println!("{}", explain_program_json(&entry, &checked, &report).to_json());
+    } else {
+        print!("{}", explain_program_text(&entry, &checked, &report));
+    }
+    0
+}
+
+pub fn explain_program_json(
+    entry: &Path,
+    checked: &CheckedProgram,
+    report: &VerificationReport,
+) -> JsonValue {
+    let structs: Vec<JsonValue> = checked
+        .program
+        .structs
+        .iter()
+        .map(|s| {
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str(s.name.clone())),
+                (
+                    "fields",
+                    JsonValue::Array(
+                        s.fields
+                            .iter()
+                            .map(|f| JsonValue::Str(format!("{}: {}", f.name, f.ty)))
+                            .collect(),
+                    ),
+                ),
+            ])
+        })
+        .collect();
+    let enums: Vec<JsonValue> = checked
+        .program
+        .enums
+        .iter()
+        .map(|e| {
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str(e.name.clone())),
+                (
+                    "variants",
+                    JsonValue::Array(
+                        e.variants
+                            .iter()
+                            .map(|v| match &v.payload {
+                                Some(t) => JsonValue::Str(format!("{}({})", v.name, t)),
+                                None => JsonValue::Str(v.name.clone()),
+                            })
+                            .collect(),
+                    ),
+                ),
+            ])
+        })
+        .collect();
+    let fns: Vec<JsonValue> = checked
+        .program
+        .functions
+        .iter()
+        .map(|f| {
+            let status = report
+                .functions
+                .iter()
+                .find(|r| r.name == f.name)
+                .map(|r| match r.status {
+                    FnStatus::Verified => "verified",
+                    FnStatus::Failed => "failed",
+                    FnStatus::Trusted => "trusted",
+                    FnStatus::Unproved => "unproved",
+                })
+                .unwrap_or("unknown");
+            let sig_params: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, p.ty))
+                .collect();
+            let mut attrs = Vec::new();
+            if f.attrs.total { attrs.push(JsonValue::Str("total".into())); }
+            if f.attrs.test { attrs.push(JsonValue::Str("test".into())); }
+            if f.attrs.trusted { attrs.push(JsonValue::Str("trusted".into())); }
+            if f.attrs.unproved { attrs.push(JsonValue::Str("unproved".into())); }
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str(f.name.clone())),
+                (
+                    "signature",
+                    JsonValue::Str(format!(
+                        "fn {}({}) -> {}",
+                        f.name,
+                        sig_params.join(", "),
+                        f.ret_type
+                    )),
+                ),
+                ("status", JsonValue::Str(status.into())),
+                ("attrs", JsonValue::Array(attrs)),
+                ("requires_count", JsonValue::Int(f.requires.len() as i64)),
+                ("ensures_count", JsonValue::Int(f.ensures.len() as i64)),
+            ])
+        })
+        .collect();
+    JsonValue::obj(vec![
+        ("entry", JsonValue::Str(entry.display().to_string())),
+        ("ok", JsonValue::Bool(report.is_ok())),
+        ("proved", JsonValue::Int(report.proved as i64)),
+        ("total_vcs", JsonValue::Int(report.total_vcs as i64)),
+        ("structs", JsonValue::Array(structs)),
+        ("enums", JsonValue::Array(enums)),
+        ("functions", JsonValue::Array(fns)),
+    ])
+}
+
+pub fn explain_program_text(
+    entry: &Path,
+    checked: &CheckedProgram,
+    report: &VerificationReport,
+) -> String {
+    let mut out = format!("Program: {}\n", entry.display());
+    out.push_str(&format!(
+        "Verification: {}/{} VCs proved ({} failed, {} unknown)\n",
+        report.proved, report.total_vcs, report.failed, report.unknown
+    ));
+    if !checked.program.structs.is_empty() {
+        out.push_str("\nStructs:\n");
+        for s in &checked.program.structs {
+            let flds: Vec<String> = s
+                .fields
+                .iter()
+                .map(|f| format!("{}: {}", f.name, f.ty))
+                .collect();
+            out.push_str(&format!("  struct {} {{ {} }}\n", s.name, flds.join(", ")));
+        }
+    }
+    if !checked.program.enums.is_empty() {
+        out.push_str("\nEnums:\n");
+        for e in &checked.program.enums {
+            let vs: Vec<String> = e
+                .variants
+                .iter()
+                .map(|v| match &v.payload {
+                    Some(t) => format!("{}({})", v.name, t),
+                    None => v.name.clone(),
+                })
+                .collect();
+            out.push_str(&format!("  enum {} {{ {} }}\n", e.name, vs.join(", ")));
+        }
+    }
+    out.push_str("\nFunctions:\n");
+    for f in &checked.program.functions {
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, p.ty))
+            .collect();
+        let st = report
+            .functions
+            .iter()
+            .find(|r| r.name == f.name)
+            .map(|r| match r.status {
+                FnStatus::Verified => "PASS",
+                FnStatus::Failed => "FAIL",
+                FnStatus::Trusted => "TRUSTED",
+                FnStatus::Unproved => "UNPROVED",
+            })
+            .unwrap_or("?");
+        out.push_str(&format!(
+            "  [{:<8}] fn {}({}) -> {} (requires: {}, ensures: {})\n",
+            st,
+            f.name,
+            params.join(", "),
+            f.ret_type,
+            f.requires.len(),
+            f.ensures.len()
+        ));
+    }
+    out
+}
+
+pub fn cmd_agent_setup(args: &[String]) -> i32 {
+    let root = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let skill_dir = root.join("skills").join("fang");
+    if let Err(e) = fs::create_dir_all(&skill_dir) {
+        eprintln!("error: failed to create '{}': {}", skill_dir.display(), e);
+        return 1;
+    }
+    let universal = "# Fang Multi-Agent Guide\n\n\
+Use `fang` to write, verify, test, explain, and compile safe `.fg` code on Windows, Linux, macOS, and WASM.\n\n\
+## Commands (for any AI agent)\n\
+- `fang check [file.fg] --format json` — returns JSON proof results, counterexamples, and `fix_hint`.\n\
+- `fang test [file.fg] --format json` — verifies contracts and runs all `#[test]` functions.\n\
+- `fang explain [file.fg] --format json` — summarizes structs, enums, functions, contracts, and proof status.\n\
+- `fang run [file.fg]` — verifies and runs natively (or `--interp` for instant feedback).\n\
+- `fang build [file.fg] --target wasm32-unknown-unknown` — cross-compile to WebAssembly.\n\
+- `fang mcp` — built-in stdio MCP server exposing `fang_check`, `fang_test`, `fang_run`, `fang_build`, `fang_explain`.\n\n\
+## MCP Config (Claude Code / Gemini / Antigravity / Codex / Cursor / Windsurf)\n\
+```json\n{\n  \"mcpServers\": {\n    \"fang\": {\n      \"command\": \"fang\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n```\n";
+    for (p, content) in [
+        (root.join("AGENTS.md"), universal),
+        (root.join("CLAUDE.md"), universal),
+        (root.join("GEMINI.md"), universal),
+    ] {
+        if let Err(e) = fs::write(&p, content) {
+            eprintln!("error: failed to write '{}': {}", p.display(), e);
+            return 1;
+        }
+    }
+    println!(
+        "Wrote AGENTS.md, CLAUDE.md, and GEMINI.md in {}",
+        root.display()
+    );
+    0
+}
+
+pub fn cmd_init(args: &[String]) -> i32 {
+    let Some(dir) = args.first() else {
+        eprintln!("error: missing directory\nusage: fang init <dir>");
+        return 1;
+    };
+    let root = PathBuf::from(dir);
+    let src_dir = root.join("src");
+    if let Err(e) = fs::create_dir_all(&src_dir) {
+        eprintln!("error: failed to create '{}': {}", src_dir.display(), e);
+        return 1;
+    }
+    let name = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("fang_app");
+    let toml = format!(
+        "[package]\nname = \"{}\"\nversion = \"0.3.0\"\nentry = \"src/main.fg\"\n\n[verify]\nsolver = \"builtin\"\n",
+        name
+    );
+    let main_fg = r#"import "std/math.fg";
+
+#[test]
+fn test_clamp() {
+    let v = clamp_i64(150, 0, 100);
+    assert { 0 <= v && v <= 100 };
+}
+
+fn main() {
+    println("Hello from Fang v0.3!");
+    println(clamp_i64(150, 0, 100));
+}
+"#;
+    let agents_md = "# Fang Agent Guide\n\n- Run `fang check --format json` for structured proofs + fix hints.\n- Run `fang test` to verify and execute `#[test]` functions.\n- Run `fang explain --format json` to inspect APIs and contracts.\n- Run `fang run` to build and execute natively.\n";
+    for (p, content) in [
+        (root.join("fang.toml"), toml),
+        (src_dir.join("main.fg"), main_fg.to_string()),
+        (root.join("AGENTS.md"), agents_md.to_string()),
+    ] {
+        if let Err(e) = fs::write(&p, content) {
+            eprintln!("error: failed to write '{}': {}", p.display(), e);
+            return 1;
+        }
+    }
+    println!("Initialized Fang project in {}", root.display());
+    0
+}
+
+pub fn cmd_targets() -> i32 {
+    println!("Installed rustc compilation targets:");
+    let targets = detect_installed_targets();
+    if targets.is_empty() {
+        println!("  (unable to query rustup; native host target is still available)");
+    } else {
+        for t in targets {
+            let note = match t.as_str() {
+                "x86_64-pc-windows-msvc" => "  (Windows x64 native .exe)",
+                "wasm32-unknown-unknown" => "  (WebAssembly cdylib)",
+                "x86_64-unknown-linux-gnu" => "  (Linux x64 ELF)",
+                _ => "",
+            };
+            println!("  - {}{}", t, note);
+        }
+    }
+    0
+}

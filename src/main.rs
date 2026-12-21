@@ -1,15 +1,15 @@
+mod cli_cmd;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 use fang::ast::{CheckedProgram, Diagnostic};
 use fang::backend::{
-    build_test_runner, default_output_path, detect_installed_targets, Backend, CodegenOptions,
-    RustNativeBackend, TargetSpec,
+    build_test_runner, default_output_path, Backend, CodegenOptions, RustNativeBackend, TargetSpec,
 };
 use fang::json::{diags_to_json, fix_hint, report_to_json, JsonValue};
 use fang::loader::resolve_entry;
-use fang::mcp::run_mcp_server;
 use fang::prover::{ProofOutcome, SolverMode};
 use fang::{check_file, emit_all_smtlib2, verify_program, FnStatus, VerificationReport};
 
@@ -18,21 +18,22 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        print_help();
+        cli_cmd::print_help();
         process::exit(0);
     }
 
     let exit_code = match args[0].as_str() {
         "check" => cmd_check(&args[1..]),
         "test" => cmd_test(&args[1..]),
+        "explain" => cli_cmd::cmd_explain(&args[1..]),
         "build" => cmd_build(&args[1..]),
         "run" => cmd_run(&args[1..]),
-        "mcp" => cmd_mcp(),
-        "agent-setup" => cmd_agent_setup(&args[1..]),
-        "init" => cmd_init(&args[1..]),
-        "targets" => cmd_targets(),
+        "mcp" => cli_cmd::cmd_mcp(),
+        "agent-setup" => cli_cmd::cmd_agent_setup(&args[1..]),
+        "init" => cli_cmd::cmd_init(&args[1..]),
+        "targets" => cli_cmd::cmd_targets(),
         "--help" | "-h" | "help" => {
-            print_help();
+            cli_cmd::print_help();
             0
         }
         "--version" | "-V" => {
@@ -41,34 +42,14 @@ fn main() {
         }
         other => {
             eprintln!("error: unknown command '{}'\n", other);
-            print_help();
+            cli_cmd::print_help();
             1
         }
     };
     process::exit(exit_code);
 }
 
-fn print_help() {
-    println!(
-        "fang {} — Cross-platform, multi-agent verified systems language (inspired by Rattle)
-
-USAGE:
-    fang check       [file.fg] [--format text|json] [--solver builtin|z3|auto] [--emit-smt] [--verbose]
-    fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
-    fang build       [file.fg] [-o <out>] [--release] [--target <triple>] [--unproved]
-                               [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
-    fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
-    fang mcp                   Start built-in stdio MCP server (works with any AI client)
-    fang agent-setup [dir]     Generate AGENTS.md, CLAUDE.md, GEMINI.md, and SKILL.md
-    fang init        <dir>     Scaffold a new Fang project
-    fang targets               List installed rustc targets
-    fang --version
-    fang --help",
-        VERSION
-    );
-}
-
-fn parse_solver(s: &str) -> Result<SolverMode, String> {
+pub(crate) fn parse_solver(s: &str) -> Result<SolverMode, String> {
     match s {
         "builtin" => Ok(SolverMode::Builtin),
         "z3" => Ok(SolverMode::Z3),
@@ -80,7 +61,7 @@ fn parse_solver(s: &str) -> Result<SolverMode, String> {
     }
 }
 
-fn parse_format(s: &str) -> Result<bool, String> {
+pub(crate) fn parse_format(s: &str) -> Result<bool, String> {
     match s {
         "text" => Ok(false),
         "json" => Ok(true),
@@ -88,7 +69,7 @@ fn parse_format(s: &str) -> Result<bool, String> {
     }
 }
 
-fn load_checked(
+pub(crate) fn load_checked(
     file: Option<&Path>,
     json_mode: bool,
 ) -> Result<(PathBuf, Vec<(String, String)>, CheckedProgram), i32> {
@@ -358,18 +339,15 @@ fn cmd_test(args: &[String]) -> i32 {
         let output = Command::new(&art.output_path).output();
         let _ = fs::remove_file(&art.output_path);
         match output {
-            Ok(o) if o.status.success() => {
-                let stdout = String::from_utf8_lossy(&o.stdout);
-                stdout
-                    .lines()
-                    .filter_map(|l| l.strip_prefix("TEST_PASS:"))
-                    .map(|name| (name.to_string(), Ok(())))
-                    .collect()
-            }
-            Ok(o) => {
-                let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-                vec![("test_runner".into(), Err(stderr))]
-            }
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.strip_prefix("TEST_PASS:"))
+                .map(|name| (name.to_string(), Ok(())))
+                .collect(),
+            Ok(o) => vec![(
+                "test_runner".into(),
+                Err(String::from_utf8_lossy(&o.stderr).to_string()),
+            )],
             Err(e) => vec![("test_runner".into(), Err(e.to_string()))],
         }
     };
@@ -616,122 +594,4 @@ fn cmd_run(args: &[String]) -> i32 {
             }
         }
     }
-}
-
-fn cmd_mcp() -> i32 {
-    if let Err(e) = run_mcp_server() {
-        eprintln!("mcp error: {}", e);
-        1
-    } else {
-        0
-    }
-}
-
-fn cmd_agent_setup(args: &[String]) -> i32 {
-    let root = args
-        .first()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let skill_dir = root.join("skills").join("fang");
-    if let Err(e) = fs::create_dir_all(&skill_dir) {
-        eprintln!("error: failed to create '{}': {}", skill_dir.display(), e);
-        return 1;
-    }
-    let universal = "# Fang Multi-Agent Guide\n\n\
-Use `fang` to write, verify, test, and compile safe `.fg` code on Windows, Linux, macOS, and WASM.\n\n\
-## Commands (for any AI agent)\n\
-- `fang check [file.fg] --format json` — returns JSON proof results, counterexamples, and `fix_hint`.\n\
-- `fang test [file.fg] --format json` — verifies contracts and runs all `#[test]` functions.\n\
-- `fang run [file.fg]` — verifies and runs natively (or `--interp` for instant feedback).\n\
-- `fang build [file.fg] --target wasm32-unknown-unknown` — cross-compile to WebAssembly.\n\
-- `fang mcp` — built-in stdio MCP server exposing `fang_check`, `fang_test`, `fang_run`, `fang_build`.\n\n\
-## MCP Config (Claude Code / Gemini / Antigravity / Codex / Cursor / Windsurf)\n\
-```json\n{\n  \"mcpServers\": {\n    \"fang\": {\n      \"command\": \"fang\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n```\n";
-    let files = [
-        (root.join("AGENTS.md"), universal),
-        (root.join("CLAUDE.md"), universal),
-        (root.join("GEMINI.md"), universal),
-    ];
-    for (p, content) in files {
-        if let Err(e) = fs::write(&p, content) {
-            eprintln!("error: failed to write '{}': {}", p.display(), e);
-            return 1;
-        }
-    }
-    println!("Wrote AGENTS.md, CLAUDE.md, and GEMINI.md in {}", root.display());
-    0
-}
-
-fn cmd_init(args: &[String]) -> i32 {
-    let Some(dir) = args.first() else {
-        eprintln!("error: missing directory\nusage: fang init <dir>");
-        return 1;
-    };
-    let root = PathBuf::from(dir);
-    let src_dir = root.join("src");
-    if let Err(e) = fs::create_dir_all(&src_dir) {
-        eprintln!("error: failed to create '{}': {}", src_dir.display(), e);
-        return 1;
-    }
-    let name = root
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("fang_app");
-    let toml = format!(
-        "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nentry = \"src/main.fg\"\n\n[verify]\nsolver = \"builtin\"\n",
-        name
-    );
-    let main_fg = r#"spec fn max_spec(a: i64, b: i64) -> i64 {
-    if a < b { b } else { a }
-}
-
-#[total]
-pub fn max(a: i64, b: i64) -> i64
-    ensures { result == max_spec(a, b) }
-{
-    if a < b { b } else { a }
-}
-
-#[test]
-fn test_max() {
-    assert { max(12, 42) == 42 };
-}
-
-fn main() {
-    println("Hello from Fang!");
-    println(max(12, 42));
-}
-"#;
-    let agents_md = "# Fang Agent Guide\n\n- Run `fang check --format json` for structured proofs + fix hints.\n- Run `fang test` to verify and execute `#[test]` functions.\n- Run `fang run` to build and execute natively.\n";
-    for (p, content) in [
-        (root.join("fang.toml"), toml),
-        (src_dir.join("main.fg"), main_fg.to_string()),
-        (root.join("AGENTS.md"), agents_md.to_string()),
-    ] {
-        if let Err(e) = fs::write(&p, content) {
-            eprintln!("error: failed to write '{}': {}", p.display(), e);
-            return 1;
-        }
-    }
-    println!("Initialized Fang project in {}", root.display());
-    0
-}
-
-fn cmd_targets() -> i32 {
-    println!("Installed rustc compilation targets:");
-    let targets = detect_installed_targets();
-    if targets.is_empty() {
-        println!("  (unable to query rustup; native host target is still available)");
-    } else {
-        for t in targets {
-            let note = match t.as_str() {
-                "x86_64-pc-windows-msvc" => "  (Windows x64 native .exe)",
-                "wasm32-unknown-unknown" => "  (WebAssembly cdylib)",
-                "x86_64-unknown-linux-gnu" => "  (Linux x64 ELF)",
-                _ => "",
-            };
-            println!("  - {}{}", t, note);
-        }
-    }
-    0
 }

@@ -2,9 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::ast::{
-    BinOp, Block, CheckedProgram, Expr, ExprKind, Function, Stmt, StructDef, Type, UnOp,
-};
+use crate::ast::{CheckedProgram, EnumDef, Function, Stmt, StructDef, Type};
+use crate::backend_expr::{expr_uses_spec, rust_type};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetSpec {
@@ -228,18 +227,18 @@ pub fn default_output_path(input: &Path, target: &TargetSpec) -> PathBuf {
     }
 }
 
-struct RustEmitter<'a> {
-    checked: &'a CheckedProgram,
-    opts: &'a CodegenOptions,
-    out: String,
-    indent: usize,
-    in_verified_fn: bool,
-    wasm_mode: bool,
-    test_mode: bool,
+pub(crate) struct RustEmitter<'a> {
+    pub(crate) checked: &'a CheckedProgram,
+    pub(crate) opts: &'a CodegenOptions,
+    pub(crate) out: String,
+    pub(crate) indent: usize,
+    pub(crate) in_verified_fn: bool,
+    pub(crate) wasm_mode: bool,
+    pub(crate) test_mode: bool,
 }
 
 impl<'a> RustEmitter<'a> {
-    fn line(&mut self, s: &str) {
+    pub(crate) fn line(&mut self, s: &str) {
         for _ in 0..self.indent {
             self.out.push_str("    ");
         }
@@ -259,7 +258,9 @@ impl<'a> RustEmitter<'a> {
         for s in &self.checked.program.structs {
             self.emit_struct(s);
         }
-
+        for e in &self.checked.program.enums {
+            self.emit_enum(e);
+        }
         for f in &self.checked.program.functions {
             if (self.wasm_mode || self.test_mode) && f.name == "main" {
                 continue;
@@ -298,6 +299,21 @@ impl<'a> RustEmitter<'a> {
         self.line("}\n");
     }
 
+    fn emit_enum(&mut self, e: &EnumDef) {
+        self.line("#[derive(Debug, Clone, Copy, PartialEq, Eq)]");
+        let vis = if e.is_pub { "pub " } else { "" };
+        self.line(&format!("{}enum {} {{", vis, e.name));
+        self.indent += 1;
+        for v in &e.variants {
+            match &v.payload {
+                Some(ty) => self.line(&format!("{}({}),", v.name, rust_type(ty))),
+                None => self.line(&format!("{},", v.name)),
+            }
+        }
+        self.indent -= 1;
+        self.line("}\n");
+    }
+
     fn emit_fn(&mut self, f: &Function) {
         self.in_verified_fn = self.opts.verified && !f.attrs.unproved;
         let ffi_export = self.wasm_mode
@@ -320,12 +336,7 @@ impl<'a> RustEmitter<'a> {
             format!(" -> {}", rust_type(&f.ret_type))
         };
         let header = if ffi_export {
-            format!(
-                "pub extern \"C\" fn {}({}){} {{",
-                f.name,
-                params.join(", "),
-                ret
-            )
+            format!("pub extern \"C\" fn {}({}){} {{", f.name, params.join(", "), ret)
         } else {
             let vis = if f.is_pub { "pub " } else { "" };
             format!("{}fn {}({}){} {{", vis, f.name, params.join(", "), ret)
@@ -337,10 +348,7 @@ impl<'a> RustEmitter<'a> {
             for req in &f.requires {
                 if !expr_uses_spec(req, self.checked) {
                     let s = self.fmt_expr(req);
-                    self.line(&format!(
-                        "assert!({}, \"Fang requires failed in {}\");",
-                        s, f.name
-                    ));
+                    self.line(&format!("assert!({}, \"Fang requires failed in {}\");", s, f.name));
                 }
             }
         }
@@ -350,7 +358,7 @@ impl<'a> RustEmitter<'a> {
         self.line("}\n");
     }
 
-    fn emit_block_body(&mut self, block: &Block) {
+    fn emit_block_body(&mut self, block: &crate::ast::Block) {
         for stmt in &block.stmts {
             self.emit_stmt(stmt);
         }
@@ -362,18 +370,9 @@ impl<'a> RustEmitter<'a> {
 
     fn emit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let {
-                name,
-                mutable,
-                ty,
-                value,
-                ..
-            } => {
+            Stmt::Let { name, mutable, ty, value, .. } => {
                 let m = if *mutable { "mut " } else { "" };
-                let t = ty
-                    .as_ref()
-                    .map(|t| format!(": {}", rust_type(t)))
-                    .unwrap_or_default();
+                let t = ty.as_ref().map(|t| format!(": {}", rust_type(t))).unwrap_or_default();
                 let v = self.fmt_expr(value);
                 self.line(&format!("let {}{}{} = {};", m, name, t, v));
             }
@@ -381,22 +380,27 @@ impl<'a> RustEmitter<'a> {
                 let v = self.fmt_expr(value);
                 self.line(&format!("{} = {};", name, v));
             }
-            Stmt::IndexAssign {
-                target,
-                index,
-                value,
-                ..
-            } => {
+            Stmt::IndexAssign { target, index, value, .. } => {
                 let i = self.fmt_expr(index);
                 let v = self.fmt_expr(value);
                 if self.in_verified_fn {
-                    self.line(&format!(
-                        "unsafe {{ *({}).get_unchecked_mut({}) = {}; }}",
-                        target, i, v
-                    ));
+                    self.line(&format!("unsafe {{ *({}).get_unchecked_mut({}) = {}; }}", target, i, v));
                 } else {
                     self.line(&format!("({})[{}] = {};", target, i, v));
                 }
+            }
+            Stmt::FieldAssign { target, field, value, .. } => {
+                let v = self.fmt_expr(value);
+                self.line(&format!("{}.{} = {};", target, field, v));
+            }
+            Stmt::For { var, start, end, body, .. } => {
+                let s = self.fmt_expr(start);
+                let e = self.fmt_expr(end);
+                self.line(&format!("for {} in ({})..({}) {{", var, s, e));
+                self.indent += 1;
+                self.emit_block_body(body);
+                self.indent -= 1;
+                self.line("}");
             }
             Stmt::While { cond, body, .. } => {
                 let c = self.fmt_expr(cond);
@@ -435,271 +439,5 @@ impl<'a> RustEmitter<'a> {
                 self.line(&format!("{};", s));
             }
         }
-    }
-
-    fn fmt_expr(&self, expr: &Expr) -> String {
-        let ty = self.checked.expr_type(expr);
-        match &expr.kind {
-            ExprKind::IntLit(n) => {
-                if ty.is_int() {
-                    format!("{}{}", n, rust_type(ty))
-                } else {
-                    n.to_string()
-                }
-            }
-            ExprKind::BoolLit(b) => b.to_string(),
-            ExprKind::StrLit(s) => format!("\"{}\"", escape_rust_str(s)),
-            ExprKind::Var(name) => name.clone(),
-            ExprKind::Result => "result".into(),
-            ExprKind::Unary(op, inner) => match op {
-                UnOp::Neg => format!("(-({}))", self.fmt_expr(inner)),
-                UnOp::Not => format!("(!({}))", self.fmt_expr(inner)),
-            },
-            ExprKind::Binary(op, lhs, rhs) => {
-                let l = self.fmt_expr(lhs);
-                let r = self.fmt_expr(rhs);
-                if self.in_verified_fn
-                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                    && ty.is_int()
-                {
-                    let method = match op {
-                        BinOp::Add => "unchecked_add",
-                        BinOp::Sub => "unchecked_sub",
-                        BinOp::Mul => "unchecked_mul",
-                        _ => unreachable!(),
-                    };
-                    format!("unsafe {{ ({}).{}({}) }}", l, method, r)
-                } else if self.in_verified_fn && matches!(op, BinOp::Shl | BinOp::Shr) {
-                    let method = if *op == BinOp::Shl {
-                        "wrapping_shl"
-                    } else {
-                        "wrapping_shr"
-                    };
-                    format!("(({}).{}(({}) as u32))", l, method, r)
-                } else {
-                    let sym = match op {
-                        BinOp::Add => "+",
-                        BinOp::Sub => "-",
-                        BinOp::Mul => "*",
-                        BinOp::Div => "/",
-                        BinOp::Mod => "%",
-                        BinOp::BitAnd => "&",
-                        BinOp::BitOr => "|",
-                        BinOp::BitXor => "^",
-                        BinOp::Shl => "<<",
-                        BinOp::Shr => ">>",
-                        BinOp::Eq => "==",
-                        BinOp::Ne => "!=",
-                        BinOp::Lt => "<",
-                        BinOp::Le => "<=",
-                        BinOp::Gt => ">",
-                        BinOp::Ge => ">=",
-                        BinOp::And => "&&",
-                        BinOp::Or => "||",
-                        BinOp::Implies => {
-                            return format!("((!({})) || ({}))", l, r);
-                        }
-                    };
-                    format!("(({}) {} ({}))", l, sym, r)
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
-                let c = self.fmt_expr(cond);
-                let th = self.fmt_block_inline(then_branch);
-                if let Some(eb) = else_branch {
-                    let el = self.fmt_block_inline(eb);
-                    format!("if {} {{ {} }} else {{ {} }}", c, th, el)
-                } else {
-                    format!("if {} {{ {} }}", c, th)
-                }
-            }
-            ExprKind::Call { callee, args } => {
-                let mut formatted = Vec::new();
-                let fn_def = self.checked.fn_map.get(callee);
-                for (i, a) in args.iter().enumerate() {
-                    let s = self.fmt_expr(a);
-                    let arg_ty = self.checked.expr_type(a);
-                    let param_ty = fn_def.and_then(|f| f.params.get(i)).map(|p| &p.ty);
-                    match (param_ty, arg_ty) {
-                        (Some(Type::MutSlice(_)), Type::Array(_, _)) => {
-                            formatted.push(format!("&mut {}", s));
-                        }
-                        (Some(Type::Slice(_)), Type::Array(_, _)) => {
-                            formatted.push(format!("&{}", s));
-                        }
-                        (Some(Type::Slice(_)), Type::MutSlice(_)) => {
-                            formatted.push(format!("&*{}", s));
-                        }
-                        _ => formatted.push(s),
-                    }
-                }
-                format!("{}({})", callee, formatted.join(", "))
-            }
-            ExprKind::Index { base, index } => {
-                let b = self.fmt_expr(base);
-                let i = self.fmt_expr(index);
-                if self.in_verified_fn {
-                    format!("unsafe {{ *({}).get_unchecked({}) }}", b, i)
-                } else {
-                    format!("({})[{}]", b, i)
-                }
-            }
-            ExprKind::Len(base) => format!("({}).len()", self.fmt_expr(base)),
-            ExprKind::ArrayLit(elems) => {
-                let s: Vec<String> = elems.iter().map(|e| self.fmt_expr(e)).collect();
-                format!("[{}]", s.join(", "))
-            }
-            ExprKind::StructLit { name, fields } => {
-                let s: Vec<String> = fields
-                    .iter()
-                    .map(|(k, v)| format!("{}: {}", k, self.fmt_expr(v)))
-                    .collect();
-                format!("{} {{ {} }}", name, s.join(", "))
-            }
-            ExprKind::FieldAccess { base, field } => {
-                format!("({}).{}", self.fmt_expr(base), field)
-            }
-            ExprKind::Cast { expr: inner, ty: target } => {
-                format!("(({}) as {})", self.fmt_expr(inner), rust_type(target))
-            }
-        }
-    }
-
-    fn fmt_block_inline(&self, block: &Block) -> String {
-        let mut parts = Vec::new();
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Let {
-                    name,
-                    mutable,
-                    ty,
-                    value,
-                    ..
-                } => {
-                    let m = if *mutable { "mut " } else { "" };
-                    let t = ty
-                        .as_ref()
-                        .map(|t| format!(": {}", rust_type(t)))
-                        .unwrap_or_default();
-                    parts.push(format!("let {}{}{} = {};", m, name, t, self.fmt_expr(value)));
-                }
-                Stmt::Assign { name, value, .. } => {
-                    parts.push(format!("{} = {};", name, self.fmt_expr(value)));
-                }
-                Stmt::IndexAssign {
-                    target,
-                    index,
-                    value,
-                    ..
-                } => {
-                    let i = self.fmt_expr(index);
-                    let v = self.fmt_expr(value);
-                    if self.in_verified_fn {
-                        parts.push(format!(
-                            "unsafe {{ *({}).get_unchecked_mut({}) = {}; }}",
-                            target, i, v
-                        ));
-                    } else {
-                        parts.push(format!("({})[{}] = {};", target, i, v));
-                    }
-                }
-                Stmt::Return { value, .. } => match value {
-                    Some(e) => parts.push(format!("return {};", self.fmt_expr(e))),
-                    None => parts.push("return;".into()),
-                },
-                Stmt::Print { expr, newline, .. } => {
-                    let s = self.fmt_expr(expr);
-                    if self.wasm_mode {
-                        parts.push(format!("let _ = {};", s));
-                    } else if *newline {
-                        parts.push(format!("println!(\"{{}}\", {});", s));
-                    } else {
-                        parts.push(format!("print!(\"{{}}\", {});", s));
-                    }
-                }
-                Stmt::Expr(e) => parts.push(format!("{};", self.fmt_expr(e))),
-                Stmt::Assert { expr, .. } => {
-                    if !self.in_verified_fn && !expr_uses_spec(expr, self.checked) {
-                        parts.push(format!("assert!({});", self.fmt_expr(expr)));
-                    }
-                }
-                Stmt::Assume { .. } | Stmt::While { .. } => {}
-            }
-        }
-        if let Some(tail) = &block.tail {
-            parts.push(self.fmt_expr(tail));
-        }
-        parts.join(" ")
-    }
-}
-
-fn escape_rust_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-fn rust_type(ty: &Type) -> String {
-    match ty {
-        Type::I64 => "i64".into(),
-        Type::U64 => "u64".into(),
-        Type::I32 => "i32".into(),
-        Type::U32 => "u32".into(),
-        Type::U8 => "u8".into(),
-        Type::Usize => "usize".into(),
-        Type::Bool => "bool".into(),
-        Type::Str => "&str".into(),
-        Type::Unit => "()".into(),
-        Type::Slice(t) => format!("&[{}]", rust_type(t)),
-        Type::MutSlice(t) => format!("&mut [{}]", rust_type(t)),
-        Type::Array(t, n) => format!("[{}; {}]", rust_type(t), n),
-        Type::Struct(name) => name.clone(),
-    }
-}
-
-fn expr_uses_spec(expr: &Expr, checked: &CheckedProgram) -> bool {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            checked.spec_map.contains_key(callee) || args.iter().any(|a| expr_uses_spec(a, checked))
-        }
-        ExprKind::Binary(_, a, b) => expr_uses_spec(a, checked) || expr_uses_spec(b, checked),
-        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::Cast { expr: a, .. } => {
-            expr_uses_spec(a, checked)
-        }
-        ExprKind::Index { base, index } => {
-            expr_uses_spec(base, checked) || expr_uses_spec(index, checked)
-        }
-        ExprKind::FieldAccess { base, .. } => expr_uses_spec(base, checked),
-        ExprKind::ArrayLit(es) => es.iter().any(|e| expr_uses_spec(e, checked)),
-        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_spec(e, checked)),
-        ExprKind::If {
-            cond,
-            then_branch,
-            else_branch,
-        } => {
-            expr_uses_spec(cond, checked)
-                || then_branch
-                    .tail
-                    .as_ref()
-                    .is_some_and(|t| expr_uses_spec(t, checked))
-                || else_branch
-                    .as_ref()
-                    .and_then(|b| b.tail.as_ref())
-                    .is_some_and(|t| expr_uses_spec(t, checked))
-        }
-        _ => false,
     }
 }

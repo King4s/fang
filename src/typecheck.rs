@@ -1,16 +1,23 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Block, CheckedProgram, Diagnostic, Function, Program, Span, SpecFn, Stmt, StructDef, Type,
+    Block, CheckedProgram, Diagnostic, EnumDef, Function, Program, Span, SpecFn, Stmt, StructDef,
+    Type,
 };
+use crate::typecheck_resolve::{check_mutual_recursion, resolve_program_types};
 
-pub fn typecheck(program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
+pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
+    let enum_names: HashSet<String> = program.enums.iter().map(|e| e.name.clone()).collect();
+    resolve_program_types(&mut program, &enum_names);
+
     let mut tc = TypeChecker {
         expr_types: HashMap::new(),
         struct_map: HashMap::new(),
+        enum_map: HashMap::new(),
         spec_map: HashMap::new(),
         fn_map: HashMap::new(),
         axiom_deps: HashMap::new(),
+        call_graph: HashMap::new(),
         errors: Vec::new(),
         warnings: Vec::new(),
         scopes: Vec::new(),
@@ -25,6 +32,7 @@ pub fn typecheck(program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
             program,
             expr_types: tc.expr_types,
             struct_map: tc.struct_map,
+            enum_map: tc.enum_map,
             spec_map: tc.spec_map,
             fn_map: tc.fn_map,
             axiom_deps: tc.axiom_deps,
@@ -44,9 +52,11 @@ pub(crate) struct Binding {
 pub(crate) struct TypeChecker {
     pub(crate) expr_types: HashMap<usize, Type>,
     pub(crate) struct_map: HashMap<String, StructDef>,
+    pub(crate) enum_map: HashMap<String, EnumDef>,
     pub(crate) spec_map: HashMap<String, SpecFn>,
     pub(crate) fn_map: HashMap<String, Function>,
     pub(crate) axiom_deps: HashMap<String, Vec<String>>,
+    pub(crate) call_graph: HashMap<String, HashSet<String>>,
     pub(crate) errors: Vec<Diagnostic>,
     pub(crate) warnings: Vec<Diagnostic>,
     pub(crate) scopes: Vec<HashMap<String, Binding>>,
@@ -67,6 +77,17 @@ impl TypeChecker {
                 ));
             } else {
                 self.struct_map.insert(s.name.clone(), s.clone());
+            }
+        }
+        for e in &program.enums {
+            if self.enum_map.contains_key(&e.name) || self.struct_map.contains_key(&e.name) {
+                self.errors.push(Diagnostic::error(
+                    "E0201",
+                    format!("duplicate type '{}'", e.name),
+                    e.span,
+                ));
+            } else {
+                self.enum_map.insert(e.name.clone(), e.clone());
             }
         }
         for sp in &program.specs {
@@ -112,6 +133,7 @@ impl TypeChecker {
         for f in &program.functions {
             self.check_fn(f);
         }
+        check_mutual_recursion(program, &self.call_graph, &mut self.errors);
     }
 
     pub(crate) fn validate_type(&mut self, ty: &Type, span: Span) {
@@ -128,19 +150,28 @@ impl TypeChecker {
                     ));
                 }
             }
+            Type::Enum(name) => {
+                if !self.enum_map.contains_key(name) {
+                    self.errors.push(Diagnostic::error(
+                        "E0205",
+                        format!("unknown enum '{}'", name),
+                        span,
+                    ));
+                }
+            }
             _ => {}
         }
     }
 
-    fn push_scope(&mut self) {
+    pub(crate) fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
     }
 
-    fn pop_scope(&mut self) {
+    pub(crate) fn pop_scope(&mut self) {
         self.scopes.pop();
     }
 
-    fn define(&mut self, name: String, ty: Type, mutable: bool) {
+    pub(crate) fn define(&mut self, name: String, ty: Type, mutable: bool) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, Binding { ty, mutable });
         }
@@ -344,6 +375,94 @@ impl TypeChecker {
                 } else {
                     self.check_expr(value, None);
                 }
+            }
+            Stmt::FieldAssign {
+                target,
+                field,
+                value,
+                span,
+            } => {
+                let fty = if let Some(binding) = self.lookup(target).cloned() {
+                    if !binding.mutable {
+                        self.errors.push(Diagnostic::error(
+                            "E0207",
+                            format!("cannot mutate field of immutable variable '{}'", target),
+                            *span,
+                        ));
+                    }
+                    if let Type::Struct(sname) = binding.ty {
+                        self.struct_map
+                            .get(&sname)
+                            .and_then(|d| d.fields.iter().find(|f| f.name == *field))
+                            .map(|f| f.ty.clone())
+                            .or_else(|| {
+                                self.errors.push(Diagnostic::error(
+                                    "E0225",
+                                    format!("struct '{}' has no field '{}'", sname, field),
+                                    *span,
+                                ));
+                                None
+                            })
+                    } else {
+                        self.errors.push(Diagnostic::error(
+                            "E0226",
+                            format!("cannot assign field '{}' on non-struct '{}'", field, target),
+                            *span,
+                        ));
+                        None
+                    }
+                } else {
+                    self.errors.push(Diagnostic::error(
+                        "E0208",
+                        format!("unknown variable '{}'", target),
+                        *span,
+                    ));
+                    None
+                };
+                if let Some(expected) = fty {
+                    let vty = self.check_expr(value, Some(&expected));
+                    self.expect_type(&vty, &expected, value.span, "field assignment");
+                } else {
+                    self.check_expr(value, None);
+                }
+            }
+            Stmt::For {
+                var,
+                start,
+                end,
+                invariants,
+                body,
+                span,
+            } => {
+                let st = self.check_expr(start, None);
+                let et = self.check_expr(end, Some(&st));
+                let iter_ty = if matches!(start.kind, crate::ast::ExprKind::IntLit(_)) && et.is_int() {
+                    self.expr_types.insert(start.id, et.clone());
+                    et.clone()
+                } else {
+                    st
+                };
+                if !iter_ty.is_int() || iter_ty != et {
+                    self.errors.push(Diagnostic::error(
+                        "E0246",
+                        format!(
+                            "for range requires matching integer bounds, found {} and {}",
+                            iter_ty, et
+                        ),
+                        *span,
+                    ));
+                }
+                self.push_scope();
+                self.define(var.clone(), iter_ty, false);
+                let prev_spec = self.in_spec;
+                self.in_spec = true;
+                for inv in invariants {
+                    let ty = self.check_expr(inv, Some(&Type::Bool));
+                    self.expect_type(&ty, &Type::Bool, inv.span, "for loop invariant");
+                }
+                self.in_spec = prev_spec;
+                self.check_block(body, Some(&Type::Unit));
+                self.pop_scope();
             }
             Stmt::While {
                 cond,

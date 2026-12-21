@@ -1,13 +1,13 @@
 // Verified in-place clamping on a mutable slice (`&mut [i64]`).
-// Every index access is proved in bounds and compiled to `get_unchecked_mut`.
+// Proves BOTH bounds-safety (compiled to `get_unchecked_mut`) AND the full
+// functional postcondition: every element in the buffer ends up in [lo, hi]!
 #[total]
 pub fn clamp_all(buf: &mut [i64], lo: i64, hi: i64)
     requires { lo <= hi }
+    ensures { forall k in 0..buf.len() { lo <= buf[k] && buf[k] <= hi } }
 {
-    let mut i: usize = 0;
-    while i < buf.len()
-        invariant { i <= buf.len() }
-        decreases { buf.len() - i }
+    for i in 0..buf.len()
+        invariant { forall k in 0..i { lo <= buf[k] && buf[k] <= hi } }
     {
         let v = buf[i];
         if v < lo {
@@ -15,7 +15,6 @@ pub fn clamp_all(buf: &mut [i64], lo: i64, hi: i64)
         } else if v > hi {
             buf[i] = hi;
         }
-        i = i + 1;
     }
 }
 
@@ -23,7 +22,7 @@ pub fn clamp_all(buf: &mut [i64], lo: i64, hi: i64)
 fn test_clamp_all() {
     let mut data: [i64; 5] = [-20, 0, 50, 120, 75];
     clamp_all(data, 0, 100);
-    // Data is now [0, 0, 50, 100, 75]
+    assert { data[0] >= 0 && data[0] <= 100 };
 }
 
 fn main() {
