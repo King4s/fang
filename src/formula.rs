@@ -233,14 +233,23 @@ pub fn merge_sym_val(cond: &Formula, t: &SymVal, e: &SymVal) -> SymVal {
 pub fn collect_modified_vars(block: &Block, out: &mut BTreeSet<String>) {
     for stmt in &block.stmts {
         match stmt {
-            Stmt::Assign { name, .. } => {
+            Stmt::Let { value, .. } => {
+                collect_modified_in_expr(value, out);
+            }
+            Stmt::Assign { name, value, .. } => {
                 out.insert(name.clone());
+                collect_modified_in_expr(value, out);
             }
-            Stmt::IndexAssign { target, .. } => {
+            Stmt::IndexAssign { target, value, .. } => {
                 out.insert(target.clone());
+                collect_modified_in_expr(value, out);
             }
-            Stmt::FieldAssign { target, .. } => {
+            Stmt::FieldAssign { target, value, .. } => {
                 out.insert(target.clone());
+                collect_modified_in_expr(value, out);
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                collect_modified_in_expr(v, out);
             }
             Stmt::For { body, .. } => {
                 collect_modified_vars(body, out);
@@ -274,11 +283,21 @@ fn collect_modified_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_modified_in_expr(&arm.body, out);
             }
         }
-        ExprKind::MethodCall { receiver, method, .. }
-            if matches!(method.as_str(), "push" | "pop") =>
-        {
-            if let ExprKind::Var(name) = &receiver.kind {
-                out.insert(name.clone());
+        ExprKind::Try(e) => collect_modified_in_expr(e, out),
+        ExprKind::Call { args, .. } => {
+            for a in args {
+                collect_modified_in_expr(a, out);
+            }
+        }
+        ExprKind::MethodCall { receiver, method, args } => {
+            if matches!(method.as_str(), "push" | "pop") {
+                if let ExprKind::Var(name) = &receiver.kind {
+                    out.insert(name.clone());
+                }
+            }
+            collect_modified_in_expr(receiver, out);
+            for a in args {
+                collect_modified_in_expr(a, out);
             }
         }
         _ => {}
