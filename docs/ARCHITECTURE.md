@@ -12,7 +12,7 @@
   -> quant.rs + linear.rs + prover.rs + smtlib.rs
   -> cache.rs            (incremental FNV-1a per-function proof cache)
   -> json.rs             (JSON reports, counterexamples, fix_hint)
-  -> lsp.rs              (stdio LSP server for VS Code/Cursor/Windsurf)
+  -> lsp.rs              (headless stdio LSP server)
   -> mcp.rs              (stdio MCP server — 7 tools for any AI)
   -> backend.rs + backend_expr.rs (RustNativeBackend: Win/Linux/Mac/WASM)
   -> backend_c.rs        (portable C11 backend)

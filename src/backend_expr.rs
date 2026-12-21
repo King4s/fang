@@ -120,14 +120,6 @@ impl<'a> RustEmitter<'a> {
                     "fs_write" if args.len() == 2 => {
                         return format!("__fang_fs_write(&({}), &({}))", self.fmt_expr(&args[0]), self.fmt_expr(&args[1]));
                     }
-                    "ui_write_html" if args.len() == 3 => {
-                        return format!(
-                            "__fang_ui_html(&({}), &({}), &({}))",
-                            self.fmt_expr(&args[0]),
-                            self.fmt_expr(&args[1]),
-                            self.fmt_expr(&args[2])
-                        );
-                    }
                     _ => {}
                 }
                 let mut formatted = Vec::new();

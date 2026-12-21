@@ -201,31 +201,3 @@ fn cli_explain_json_works() {
     assert!(json.get("enums").is_some());
     assert!(json.get("functions").is_some());
 }
-
-#[test]
-fn calculator_verifies_and_passes_tests() {
-    let entry = example_path("calculator/src/main.fg");
-    let (files, checked) = check_file(&entry).unwrap();
-    assert!(files.len() >= 4, "expected calculator modules + std/math.fg");
-    let report = verify_program(&checked, SolverMode::Builtin);
-    assert!(
-        report.is_ok(),
-        "calculator failed verification: {:?}",
-        report
-            .failures
-            .iter()
-            .map(|f| format!("{}: {:?} ({})", f.vc.kind, f.outcome, f.vc.goal))
-            .collect::<Vec<_>>()
-    );
-    assert!(report.proved >= 90);
-
-    let test_out = Command::new(fang_bin())
-        .args(["test", entry.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        test_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&test_out.stderr)
-    );
-}

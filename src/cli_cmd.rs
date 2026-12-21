@@ -24,10 +24,10 @@ USAGE:
                                [--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
     fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
     fang bindgen     <file.fg> --lang c|ts|python|rust [-o <dir>]
-    fang lsp                   Start stdio Language Server (VS Code / Cursor / Windsurf)
+    fang lsp                   Start headless stdio Language Server
     fang mcp                   Start built-in stdio MCP server (7 tools for any AI)
     fang doctor                Check local toolchain (rustc, wasm32, z3, gcc/clang)
-    fang agent-setup [dir]     Generate AGENTS.md, CLAUDE.md, GEMINI.md
+    fang agent-setup [dir]     Generate universal AI configs (AGENTS/CLAUDE/GEMINI, .mcp.json, SKILL.md)
     fang init        <dir>     Scaffold a new Fang project
     fang targets               List installed rustc targets
     fang --version
@@ -376,21 +376,50 @@ pub fn cmd_agent_setup(args: &[String]) -> i32 {
         eprintln!("error: failed to create '{}': {}", skill_dir.display(), e);
         return 1;
     }
-    let universal = "# Fang Multi-Agent Guide\n\n\
-Use `fang` to write, verify, test, explain, and compile safe `.fg` code on Windows, Linux, macOS, and WASM.\n\n\
+    let universal = "# Fang Multi-Agent Guide (Headless / Pure AI)\n\n\
+Use `fang` to write, formally verify, test, explain, and export safe `.fg` code on Windows, Linux, macOS, and WASM.\n\n\
 ## Commands (for any AI agent)\n\
-- `fang check [file.fg] --format json` — returns JSON proof results, counterexamples, and `fix_hint`.\n\
+- `fang check [file.fg] --cache --format json` — incremental JSON proof results, counterexamples, and `fix_hint`.\n\
 - `fang test [file.fg] --format json` — verifies contracts and runs all `#[test]` functions.\n\
 - `fang explain [file.fg] --format json` — summarizes structs, enums, functions, contracts, and proof status.\n\
 - `fang run [file.fg]` — verifies and runs natively (or `--interp` for instant feedback).\n\
+- `fang bindgen <file.fg> --lang c|ts|python|rust -o <dir>` — export verified modules to any stack.\n\
+- `fang build <file.fg> --backend c --emit-c` — emit portable C11 source.\n\
 - `fang build [file.fg] --target wasm32-unknown-unknown` — cross-compile to WebAssembly.\n\
-- `fang mcp` — built-in stdio MCP server exposing `fang_check`, `fang_test`, `fang_run`, `fang_build`, `fang_explain`.\n\n\
-## MCP Config (Claude Code / Gemini / Antigravity / Codex / Cursor / Windsurf)\n\
+- `fang doctor` — check local toolchain status.\n\
+- `fang lsp` — headless stdio Language Server.\n\
+- `fang mcp` — built-in stdio MCP server (7 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`).\n\n\
+## Embedded Stdlib\n\
+`std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`\n\n\
+## MCP Config (Claude Code / Gemini / Antigravity / Codex / Cursor / Windsurf / custom)\n\
 ```json\n{\n  \"mcpServers\": {\n    \"fang\": {\n      \"command\": \"fang\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n```\n";
+    let mcp_json = "{\n  \"mcpServers\": {\n    \"fang\": {\n      \"command\": \"fang\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";
+    let skill_md = "---\n\
+name: fang\n\
+description: Headless, zero-dependency verified systems language for AI agents. Write, formally verify, test, explain, and export Fang v1.0 (.fg) modules to C, TypeScript/WASM, Python, or Rust via CLI, LSP, or the 7-tool fang mcp server.\n\
+---\n\n\
+# Fang v1.0 Language Skill (Headless / Pure AI)\n\n\
+Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Windsurf, custom pipelines).\n\n\
+## Key Commands\n\n\
+- `fang check [file.fg] --cache --format json`\n\
+- `fang test [file.fg] --format json`\n\
+- `fang explain [file.fg] --format json`\n\
+- `fang bindgen <file.fg> --lang c|ts|python|rust -o <dir>`\n\
+- `fang build <file.fg> --backend c --emit-c`\n\
+- `fang doctor`\n\
+- `fang lsp` (headless stdio LSP server)\n\
+- `fang mcp` (7 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`)\n\n\
+## v1.0 Features\n\n\
+- Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)\n\
+- Embedded stdlib: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`\n\
+- Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)\n\
+- Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift bounds, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection\n";
     for (p, content) in [
         (root.join("AGENTS.md"), universal),
         (root.join("CLAUDE.md"), universal),
         (root.join("GEMINI.md"), universal),
+        (root.join(".mcp.json"), mcp_json),
+        (skill_dir.join("SKILL.md"), skill_md),
     ] {
         if let Err(e) = fs::write(&p, content) {
             eprintln!("error: failed to write '{}': {}", p.display(), e);
@@ -398,7 +427,7 @@ Use `fang` to write, verify, test, explain, and compile safe `.fg` code on Windo
         }
     }
     println!(
-        "Wrote AGENTS.md, CLAUDE.md, and GEMINI.md in {}",
+        "Wrote AGENTS.md, CLAUDE.md, GEMINI.md, .mcp.json, and skills/fang/SKILL.md in {}",
         root.display()
     );
     0
@@ -420,7 +449,7 @@ pub fn cmd_init(args: &[String]) -> i32 {
         .and_then(|s| s.to_str())
         .unwrap_or("fang_app");
     let toml = format!(
-        "[package]\nname = \"{}\"\nversion = \"0.3.0\"\nentry = \"src/main.fg\"\n\n[verify]\nsolver = \"builtin\"\n",
+        "[package]\nname = \"{}\"\nversion = \"1.0.0\"\nentry = \"src/main.fg\"\n\n[verify]\nsolver = \"builtin\"\n",
         name
     );
     let main_fg = r#"import "std/math.fg";
@@ -432,7 +461,7 @@ fn test_clamp() {
 }
 
 fn main() {
-    println("Hello from Fang v0.3!");
+    println("Hello from Fang v1.0!");
     println(clamp_i64(150, 0, 100));
 }
 "#;

@@ -6,7 +6,6 @@ pub fn lookup(path: &str) -> Option<&'static str> {
         "std/option.fg" => Some(STD_OPTION),
         "std/slice.fg" => Some(STD_SLICE),
         "std/io.fg" => Some(STD_IO),
-        "std/ui.fg" => Some(STD_UI),
         _ => None,
     }
 }
@@ -18,7 +17,6 @@ pub fn list_modules() -> &'static [&'static str] {
         "std/option.fg",
         "std/slice.fg",
         "std/io.fg",
-        "std/ui.fg",
     ]
 }
 
@@ -146,12 +144,5 @@ const STD_IO: &str = r#"// Safe I/O wrappers (Fang std/io.fg)
 //   fs_write(path: &str, data: &str) -> bool
 pub fn save_text(path: &str, content: &str) -> bool {
     fs_write(path, content)
-}
-"#;
-
-const STD_UI: &str = r#"// Simple cross-platform UI report/window helper (Fang std/ui.fg)
-// Writes a self-contained modern HTML view using built-in `ui_write_html`.
-pub fn render_report_html(path: &str, title: &str, body: &str) -> bool {
-    ui_write_html(path, title, body)
 }
 "#;

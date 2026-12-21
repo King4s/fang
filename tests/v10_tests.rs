@@ -226,4 +226,40 @@ fn cli_doctor_succeeds() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("rustc"));
     assert!(stdout.contains("stdlib"));
+    assert!(stdout.contains("5 modules embedded"), "stdout: {}", stdout);
+}
+
+#[test]
+fn cli_agent_setup_generates_universal_ai_files() {
+    let tmp = std::env::temp_dir().join(format!("fang_agent_setup_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let out = Command::new(fang_bin())
+        .args(["agent-setup", tmp.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    for rel in [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        ".mcp.json",
+        "skills/fang/SKILL.md",
+    ] {
+        let p = tmp.join(rel);
+        assert!(p.exists(), "missing generated file: {}", p.display());
+    }
+    let mcp_raw = fs::read_to_string(tmp.join(".mcp.json")).unwrap();
+    let mcp_json = parse_json(&mcp_raw).unwrap();
+    assert_eq!(
+        mcp_json
+            .get("mcpServers")
+            .and_then(|s| s.get("fang"))
+            .and_then(|f| f.get("command"))
+            .and_then(|v| v.as_str()),
+        Some("fang")
+    );
+    let _ = fs::remove_dir_all(&tmp);
 }

@@ -477,13 +477,6 @@ impl<'a> Interp<'a> {
                         let d = self.eval_expr(&args[1], env)?.as_str()?;
                         return Ok(Value::Bool(std::fs::write(p, d).is_ok()));
                     }
-                    "ui_write_html" => {
-                        let p = self.eval_expr(&args[0], env)?.as_str()?;
-                        let t = self.eval_expr(&args[1], env)?.as_str()?;
-                        let b = self.eval_expr(&args[2], env)?.as_str()?;
-                        let html = format!("<!doctype html><html><head><title>{}</title></head><body><h1>{}</h1><pre>{}</pre></body></html>", t, t, b);
-                        return Ok(Value::Bool(std::fs::write(p, html).is_ok()));
-                    }
                     _ => {}
                 }
                 let mut vals = Vec::with_capacity(args.len());

@@ -373,17 +373,6 @@ pub(crate) fn check_builtin_call(
             }
             Some(Type::Bool)
         }
-        "ui_write_html" => {
-            check_not_spec(tc);
-            if args.len() == 3 {
-                for a in args {
-                    let _ = tc.check_expr(a, Some(&Type::Str));
-                }
-            } else {
-                tc.errors.push(Diagnostic::error("E0237", "ui_write_html expects 3 args (path, title, body)", span));
-            }
-            Some(Type::Bool)
-        }
         _ => None,
     }
 }

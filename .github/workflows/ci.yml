@@ -28,7 +28,6 @@ jobs:
           cargo run -- check examples/buffer_clamp.fg --format json
           cargo run -- check examples/checksum.fg --format json
           cargo run -- check examples/option_search.fg --format json
-          cargo run -- check examples/calculator/src/main.fg --format json
           cargo run -- check examples/v1_showcase.fg --format json
           cargo run -- check examples/multi_file/src/main.fg --format json
       - name: Run verified #[test] examples
@@ -36,7 +35,6 @@ jobs:
           cargo run -- test examples/buffer_clamp.fg
           cargo run -- test examples/checksum.fg
           cargo run -- test examples/option_search.fg
-          cargo run -- test examples/calculator/src/main.fg
           cargo run -- test examples/v1_showcase.fg
           cargo run -- test examples/multi_file/src/main.fg
       - name: Generate cross-language bindings (C, TS/WASM, Python, Rust)

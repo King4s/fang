@@ -1,6 +1,5 @@
 import "std/core.fg";
 import "std/math.fg";
-import "std/ui.fg";
 
 // Verified floating-point division (prevents div-by-zero / Inf / NaN).
 #[total]
