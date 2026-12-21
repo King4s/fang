@@ -179,6 +179,14 @@ impl<'a> CEmitter<'a> {
             self.emit_stmt(stmt);
         }
         if let Some(tail) = &block.tail {
+            if let ExprKind::If { cond, then_branch, else_branch } = &tail.kind {
+                if !then_branch.stmts.is_empty()
+                    || else_branch.as_ref().is_some_and(|b| !b.stmts.is_empty())
+                {
+                    self.emit_if(cond, then_branch, else_branch.as_ref(), return_tail);
+                    return;
+                }
+            }
             let s = self.fmt_expr(tail);
             if return_tail {
                 self.line(&format!("return {};", s));
@@ -186,6 +194,35 @@ impl<'a> CEmitter<'a> {
                 self.line(&format!("{};", s));
             }
         }
+    }
+
+    fn emit_if(
+        &mut self,
+        cond: &Expr,
+        then_branch: &Block,
+        else_branch: Option<&Block>,
+        return_tail: bool,
+    ) {
+        self.line(&format!("if ({}) {{", self.fmt_expr(cond)));
+        self.indent += 1;
+        self.emit_block(then_branch, return_tail);
+        self.indent -= 1;
+        if let Some(eb) = else_branch {
+            if eb.stmts.is_empty() {
+                if let Some(tail) = &eb.tail {
+                    if let ExprKind::If { cond: c2, then_branch: t2, else_branch: e2 } = &tail.kind {
+                        self.line("} else");
+                        self.emit_if(c2, t2, e2.as_ref(), return_tail);
+                        return;
+                    }
+                }
+            }
+            self.line("} else {");
+            self.indent += 1;
+            self.emit_block(eb, return_tail);
+            self.indent -= 1;
+        }
+        self.line("}");
     }
 
     fn emit_stmt(&mut self, stmt: &Stmt) {
@@ -245,7 +282,11 @@ impl<'a> CEmitter<'a> {
                 }
             }
             Stmt::Expr(e) => {
-                self.line(&format!("{};", self.fmt_expr(e)));
+                if let ExprKind::If { cond, then_branch, else_branch } = &e.kind {
+                    self.emit_if(cond, then_branch, else_branch.as_ref(), false);
+                } else {
+                    self.line(&format!("{};", self.fmt_expr(e)));
+                }
             }
             Stmt::Assert { .. } | Stmt::Assume { .. } => {}
         }

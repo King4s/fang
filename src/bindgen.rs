@@ -277,12 +277,19 @@ fn emit_js_wasm_bindings(
     );
     for f in exports {
         let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+        let call_expr = format!("instance.exports.{}({})", f.name, pnames.join(", "));
+        let body = if f.ret_type == Type::Bool {
+            format!("return Boolean({});", call_expr)
+        } else if f.ret_type == Type::Unit {
+            format!("{};", call_expr)
+        } else {
+            format!("return {};", call_expr)
+        };
         mjs.push_str(&format!(
-            "    {}({}): instance.exports.{}({}),\n",
+            "    {}({}) {{ {} }},\n",
             f.name,
             pnames.join(", "),
-            f.name,
-            pnames.join(", ")
+            body
         ));
         let ptypes: Vec<String> = f
             .params
