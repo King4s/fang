@@ -99,7 +99,7 @@ pub fn caller(d: i64) -> i64 { helper(d) }
 #[test]
 fn all_8_stdlib_modules_verify_cleanly() {
     let mods = stdlib::list_modules();
-    assert_eq!(mods.len(), 10, "expected 10 embedded stdlib modules, got {:?}", mods);
+    assert_eq!(mods.len(), 12, "expected 12 embedded stdlib modules, got {:?}", mods);
     for name in mods {
         let src = stdlib::lookup(name).unwrap_or_else(|| panic!("missing stdlib {}", name));
         let checked =
@@ -311,4 +311,39 @@ fn repair_v3_fixes_offset_expr_divisor_and_missing_decreases() {
             src, res.patched_source, res.diagnostics
         );
     }
+}
+
+#[test]
+fn stdlib_encoding_and_fixed_verify_and_run() {
+    let src = r#"import "std/encoding.fg";
+import "std/fixed.fg";
+
+fn main() {
+    let packed = pack_be_u16(0x12, 0x34);
+    let nib = hex_nibble_to_ascii(10);
+    let d = is_ascii_digit(53);
+    let h = is_ascii_hex(70);
+    let a = q16_from_int(3);
+    let b = q16_from_int(4);
+    let prod = q16_mul(a, b);
+    let sum_i = q16_to_int(q16_add(a, b));
+    let cl = q16_clamp(200, 0, 100);
+    println(packed);
+    println(nib);
+    println(d);
+    println(h);
+    println(prod);
+    println(sum_i);
+    println(cl);
+}
+"#;
+    let tmp = std::env::temp_dir().join(format!("fang_std_ef_{}.fg", std::process::id()));
+    std::fs::write(&tmp, src).unwrap();
+    let (files, checked) = fang::check_file(&tmp).unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(files.len(), 3);
+    let rep = verify_program(&checked, SolverMode::Builtin);
+    assert!(rep.is_ok(), "failures: {:?}", rep.failures);
+    let out = fang::interp::run_main(&checked).unwrap();
+    assert_eq!(out, vec!["4660", "97", "true", "true", "786432", "7", "100"]);
 }

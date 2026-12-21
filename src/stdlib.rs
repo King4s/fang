@@ -11,6 +11,8 @@ pub fn lookup(path: &str) -> Option<&'static str> {
         "std/stats.fg" => Some(STD_STATS),
         "std/ring.fg" => Some(STD_RING),
         "std/finance.fg" => Some(STD_FINANCE),
+        "std/encoding.fg" => Some(STD_ENCODING),
+        "std/fixed.fg" => Some(STD_FIXED),
         _ => None,
     }
 }
@@ -27,6 +29,8 @@ pub fn list_modules() -> &'static [&'static str] {
         "std/stats.fg",
         "std/ring.fg",
         "std/finance.fg",
+        "std/encoding.fg",
+        "std/fixed.fg",
     ]
 }
 
@@ -369,5 +373,83 @@ pub fn split_remainder_i64(total: i64, parts: i64) -> i64
     ensures { result >= 0 }
 {
     total % parts
+}
+"#;
+
+const STD_ENCODING: &str = r#"// Verified ASCII/hex and big-endian encoding helpers (Fang std/encoding.fg)
+#[total]
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+#[total]
+pub fn is_ascii_hex(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+#[total]
+pub fn hex_nibble_to_ascii(n: u8) -> u8
+    requires { n < 16 }
+    ensures { (result >= 48 && result <= 57) || (result >= 97 && result <= 102) }
+{
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+#[total]
+pub fn pack_be_u16(hi: u8, lo: u8) -> u64
+    ensures { result <= 65535 }
+{
+    (hi as u64) * 256 + (lo as u64)
+}
+
+#[total]
+pub fn read_be_u16(buf: &[u8], off: usize) -> u64
+    requires { off + 2 <= buf.len() }
+    ensures { result <= 65535 }
+{
+    (buf[off] as u64) * 256 + (buf[off + 1] as u64)
+}
+"#;
+
+const STD_FIXED: &str = r#"// Verified Q16.16 fixed-point arithmetic helpers (Fang std/fixed.fg)
+#[total]
+pub fn q16_from_int(x: i64) -> i64
+    requires { x >= -32768 && x <= 32767 }
+    ensures { result == x * 65536 }
+{
+    x * 65536
+}
+
+#[total]
+pub fn q16_to_int(x: i64) -> i64 {
+    x / 65536
+}
+
+#[total]
+pub fn q16_add(a: i64, b: i64) -> i64
+    requires { a >= -1000000000 && a <= 1000000000 && b >= -1000000000 && b <= 1000000000 }
+{
+    a + b
+}
+
+#[total]
+pub fn q16_mul(a: i64, b: i64) -> i64
+    requires { a >= -100000000 && a <= 100000000 && b >= -100000000 && b <= 100000000 }
+{
+    (a * b) / 65536
+}
+
+#[total]
+pub fn q16_clamp(x: i64, lo: i64, hi: i64) -> i64
+    requires { lo <= hi }
+    ensures { lo <= result && result <= hi }
+{
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
 }
 "#;

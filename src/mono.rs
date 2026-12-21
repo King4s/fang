@@ -5,6 +5,12 @@ use crate::ast::{Block, EnumDef, EnumVariant, Expr, ExprKind, FieldDef, Function
 /// Monomorphize generic `struct` and `enum` definitions (e.g. `Option<i64>` -> `Option__i64`,
 /// `Result<i64, i64>` -> `Result__i64__i64`) so backend, VCGen, and prover stay concrete.
 pub fn monomorphize(program: &mut Program) {
+    if !program.structs.iter().any(|s| !s.type_params.is_empty())
+        && !program.enums.iter().any(|e| !e.type_params.is_empty())
+    {
+        return;
+    }
+
     let generic_structs: HashMap<String, StructDef> = program
         .structs
         .iter()

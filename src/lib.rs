@@ -13,6 +13,7 @@ pub mod interp;
 pub mod json;
 pub mod lexer;
 pub mod linear;
+mod linear_fm;
 pub mod loader;
 pub mod loop_engine;
 pub mod lsp;

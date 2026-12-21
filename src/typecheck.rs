@@ -10,8 +10,10 @@ use crate::typecheck_resolve::{check_mutual_recursion, resolve_program_types};
 
 pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
     monomorphize(&mut program);
-    let enum_names: HashSet<String> = program.enums.iter().map(|e| e.name.clone()).collect();
-    resolve_program_types(&mut program, &enum_names);
+    if !program.enums.is_empty() {
+        let enum_names: HashSet<String> = program.enums.iter().map(|e| e.name.clone()).collect();
+        resolve_program_types(&mut program, &enum_names);
+    }
 
     let mut tc = TypeChecker {
         expr_types: HashMap::new(),

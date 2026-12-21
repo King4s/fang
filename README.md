@@ -27,7 +27,7 @@ Inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle), any AI m
   - `RustNativeBackend` (Windows `.exe`, Linux ELF, macOS, WASM32)
   - `CBackend` (`--backend c` / `--emit-c`) — portable C11 output
   - `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema` — export verified modules (including Node/Deno/Bun/Workers ES modules, Go cgo wrappers, and OpenAI/Anthropic/Gemini/MCP tool schemas)
-- **Embedded Standard Library (10 verified modules)**: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`.
+- **Embedded Standard Library (12 verified modules)**: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`, `std/encoding.fg`, `std/fixed.fg`.
 
 ## Quick Start
 
