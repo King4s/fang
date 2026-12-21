@@ -106,23 +106,6 @@ impl TypeChecker {
                 self.enum_map.insert(e.name.clone(), e.clone());
             }
         }
-        for c in &program.consts {
-            if self.const_map.contains_key(&c.name) {
-                self.errors.push(Diagnostic::error(
-                    "E0201",
-                    format!("duplicate const '{}'", c.name),
-                    c.span,
-                ));
-            } else {
-                self.validate_type(&c.ty, c.span);
-                self.scopes.clear();
-                self.push_scope();
-                let vty = self.check_expr(&c.value, Some(&c.ty));
-                self.expect_type(&vty, &c.ty, c.value.span, "const initializer");
-                self.pop_scope();
-                self.const_map.insert(c.name.clone(), c.clone());
-            }
-        }
         for sp in &program.specs {
             if self.spec_map.contains_key(&sp.name) {
                 self.errors.push(Diagnostic::error(
