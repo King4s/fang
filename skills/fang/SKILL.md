@@ -14,6 +14,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang repair <file.fg> [--apply] --format json`
 - `fang witness <file.fg> --format json`
 - `fang bench [file.fg] --format json`
+- `fang eval [--format json] [--record [file]] [--compare [file]]`
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
 - `fang batch` (high-throughput NDJSON stdio worker)
 - `fang test [file.fg] --format json`
@@ -22,7 +23,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang build <file.fg> --backend c --emit-c`
 - `fang doctor`
 - `fang lsp` (headless stdio LSP server)
-- `fang mcp` (11 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`)
+- `fang mcp` (12 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`)
 
 ## Language & Verification Features
 

@@ -187,7 +187,7 @@ fn mcp_11_tools_and_batch_witness_work() {
     let list = rpc(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
     assert!(matches!(
         list.get("result").and_then(|r| r.get("tools")),
-        Some(fang::json::JsonValue::Array(a)) if a.len() == 11
+        Some(fang::json::JsonValue::Array(a)) if a.len() == 12
     ));
     let w = rpc(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fang_witness","arguments":{"source":"pub fn bad(a: i64, b: i64) -> i64 { a / b }"}}}"#);
     assert_eq!(w.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()), Some(false));
@@ -228,4 +228,39 @@ fn main() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("2.5"), "unexpected stdout: {}", stdout);
+}
+
+#[test]
+fn eval_scorecard_is_deterministic_and_diffs_cleanly() {
+    let sc1 = fang::eval::run_scorecard();
+    let sc2 = fang::eval::run_scorecard();
+    assert_eq!(sc1.proof_passed, sc2.proof_passed);
+    assert_eq!(sc1.proof_total, 20);
+    assert_eq!(sc1.repair_passed, sc2.repair_passed);
+    assert_eq!(sc1.repair_total, 15);
+    assert_eq!(sc1.witness_confirmed, sc2.witness_confirmed);
+    assert_eq!(sc1.witness_total, 5);
+    assert_eq!(sc1.fuzz_proved, sc2.fuzz_proved);
+    assert_eq!(sc1.fuzz_rejected, sc2.fuzz_rejected);
+    assert_eq!(sc1.soundness_bugs, 0);
+    assert_eq!(sc2.soundness_bugs, 0);
+
+    let tmp_hist = std::env::temp_dir().join(format!("fang_eval_hist_{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&tmp_hist);
+    let rec = Command::new(fang_bin())
+        .args(["eval", "--record", tmp_hist.to_str().unwrap(), "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(rec.status.success(), "{}", String::from_utf8_lossy(&rec.stderr));
+    let j = parse_json(String::from_utf8_lossy(&rec.stdout).trim()).unwrap();
+    assert_eq!(j.get("schema").and_then(|v| v.as_str()), Some("fang.scorecard/v1"));
+
+    let cmp = Command::new(fang_bin())
+        .args(["eval", "--compare", tmp_hist.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(cmp.status.success(), "{}", String::from_utf8_lossy(&cmp.stderr));
+    let text = String::from_utf8_lossy(&cmp.stdout);
+    assert!(text.contains("vs."), "expected comparison header, got:\n{}", text);
+    let _ = std::fs::remove_file(&tmp_hist);
 }

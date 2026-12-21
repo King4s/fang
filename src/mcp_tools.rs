@@ -213,3 +213,9 @@ pub(crate) fn call_bindgen(args: Option<&JsonValue>, solver: SolverMode) -> Json
         ),
     }
 }
+
+pub(crate) fn call_eval() -> JsonValue {
+    let sc = crate::eval::run_scorecard();
+    let ok = sc.soundness_bugs == 0;
+    tool_result(crate::eval::scorecard_to_json(&sc).to_json(), !ok)
+}

@@ -187,7 +187,7 @@ fn mcp_stdio_end_to_end() {
         Some(fang::json::JsonValue::Array(a)) => a,
         other => panic!("expected tools array, got {:?}", other),
     };
-    assert_eq!(tool_arr.len(), 11);
+    assert_eq!(tool_arr.len(), 12);
 
     // 3. fang_check on valid source
     let ok_call = rpc(

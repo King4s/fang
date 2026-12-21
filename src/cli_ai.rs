@@ -327,3 +327,97 @@ pub fn cmd_bench(args: &[String]) -> i32 {
     }
     0
 }
+
+pub fn cmd_eval(args: &[String]) -> i32 {
+    let mut json_fmt = false;
+    let mut record_path: Option<String> = None;
+    let mut compare_path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--format" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()).and_then(|s| parse_format(s).ok()) {
+                    Some(fmt) => json_fmt = fmt,
+                    None => {
+                        eprintln!("error: --format expects 'text' or 'json'");
+                        return 1;
+                    }
+                }
+            }
+            "--record" => {
+                if let Some(next) = args.get(i + 1) {
+                    if !next.starts_with('-') {
+                        record_path = Some(next.clone());
+                        i += 1;
+                    } else {
+                        record_path = Some("benchmarks/history.jsonl".into());
+                    }
+                } else {
+                    record_path = Some("benchmarks/history.jsonl".into());
+                }
+            }
+            "--compare" => {
+                if let Some(next) = args.get(i + 1) {
+                    if !next.starts_with('-') {
+                        compare_path = Some(next.clone());
+                        i += 1;
+                    } else {
+                        compare_path = Some("benchmarks/history.jsonl".into());
+                    }
+                } else {
+                    compare_path = Some("benchmarks/history.jsonl".into());
+                }
+            }
+            other => {
+                eprintln!("error: unknown flag '{}'", other);
+                return 1;
+            }
+        }
+        i += 1;
+    }
+
+    let lookup_path = compare_path.as_deref().or(record_path.as_deref());
+    let prev = lookup_path.and_then(|p| {
+        let content = fs::read_to_string(p).ok()?;
+        let last = content.lines().rev().find(|l| !l.trim().is_empty())?;
+        fang::json::parse_json(last).ok()
+    });
+
+    let sc = fang::eval::run_scorecard();
+    let json = fang::eval::scorecard_to_json(&sc);
+
+    if let Some(path) = &record_path {
+        let p = Path::new(path);
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    eprintln!("error: failed to create '{}': {}", parent.display(), e);
+                    return 1;
+                }
+            }
+        }
+        use std::io::Write;
+        let mut f = match fs::OpenOptions::new().create(true).append(true).open(p) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("error: failed to open '{}': {}", path, e);
+                return 1;
+            }
+        };
+        if let Err(e) = writeln!(f, "{}", json.to_json()) {
+            eprintln!("error: failed to write '{}': {}", path, e);
+            return 1;
+        }
+    }
+
+    if json_fmt {
+        println!("{}", json.to_json());
+    } else {
+        print!("{}", fang::eval::format_scorecard_text(&sc, prev.as_ref()));
+        if let Some(path) = &record_path {
+            println!("Recorded baseline to {}", path);
+        }
+    }
+    if sc.soundness_bugs == 0 { 0 } else { 1 }
+}

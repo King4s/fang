@@ -7,6 +7,7 @@ pub mod bindgen;
 pub mod borrow;
 pub mod cache;
 pub mod cert;
+pub mod eval;
 pub mod formula;
 pub mod interp;
 pub mod json;

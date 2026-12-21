@@ -10,6 +10,7 @@ Inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle), any AI m
 
 - **Headless & Pure AI by Design**: Zero GUI libraries, zero editor bloat, zero external Rust crate dependencies. Everything runs over clean CLI, JSON, NDJSON batch, stdio MCP, and stdio LSP interfaces.
 - **Executable Counterexample Witnesses (`fang witness`)**: Replays every prover counterexample directly in the checked interpreter to confirm real runtime crashes and generates copy-pasteable `#[test]` regression functions.
+- **Locked Version-to-Version Scorecard (`fang eval`)**: Runs a fixed, deterministic suite (20 proof tasks, 15 auto-repair tasks, 5 witness crash tests, 200-program soundness fuzz, median cold proof time, and batch ops/sec) with `--record` / `--compare` history in `benchmarks/history.jsonl`.
 - **Built-in Micro-Benchmark (`fang bench`)**: Measures parse+typecheck, VCGen, cold multi-core proof, and warm cache hit latency in milliseconds.
 - **Parallel Multi-Core Proof Engine**: Zero-dependency `std::thread::scope` verification across CPU cores for larger modules, plus O(1) trivial-VC fast-path and **sound constant `/` and `%` interval bounds** (ring buffers like `buf[i % 16]` prove automatically).
 - **Verified Contract Auto-Repair v2 (`fang repair`)**: Multi-round iterative synthesis for overflow, reverse subtraction (`k - x`), narrowing casts (`x as u8`), div-by-zero, bounds, shift, `sqrt_f64`, and caller preconditions across function boundaries.
@@ -18,7 +19,7 @@ Inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle), any AI m
 - **Drop-in Universal Setup**: `fang agent-setup [dir]` generates `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, and `skills/fang/SKILL.md` so any AI agent can pick up Fang immediately.
 - **Zero-Dependency Proof Engine**: Built-in LIA/Bool SMT solver with McCarthy array axioms, array-index congruence, Skolemization, sound interval multiplication, mutual recursion detection, incremental FNV-1a cache (`--cache`), optional Z3 (`--solver auto`), a **500-program differential soundness fuzzer**, and a **100-program auto-repair soundness fuzzer**.
 - **Agent Protocol Support**:
-  - `fang mcp` (11 stdio MCP tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`)
+  - `fang mcp` (12 stdio MCP tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`)
   - `fang lsp` (headless stdio LSP server)
   - `--format json` with counterexamples and actionable `fix_hint` suggestions
 - **Universal Backends & Cross-Language Export**:

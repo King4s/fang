@@ -13,6 +13,7 @@
 - Auto-repair missing preconditions (v2 iterative + casts + caller preconditions): `fang repair <file.fg> [--apply] --format json`
 - Executable counterexample witnesses + `#[test]` repros: `fang witness <file.fg> --format json`
 - Performance benchmark: `fang bench [file.fg] --format json`
+- Locked version-to-version scorecard: `fang eval [--format json] [--record [file]] [--compare [file]]`
 - Proof certificate (SHA-256): `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
 - NDJSON batch worker (stdio): `fang batch`
 - Verify + run `#[test]`: `fang test [file.fg] --format json`
@@ -22,7 +23,7 @@
 - Portable C11 emit: `fang build <file.fg> --backend c --emit-c`
 - Toolchain diagnostics: `fang doctor`
 - Headless LSP server: `fang lsp`
-- MCP server (11 tools): `fang mcp` (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`)
+- MCP server (12 tools): `fang mcp` (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`)
 
 ## Embedded Stdlib (8 verified modules)
 

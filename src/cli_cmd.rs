@@ -21,6 +21,7 @@ USAGE:
     fang repair      <file.fg> [--apply] [--format text|json] [--solver builtin|z3|auto]
     fang witness     <file.fg> [--format text|json] [--solver builtin|z3|auto]
     fang bench       [file.fg] [--format text|json]
+    fang eval        [--format text|json] [--record [file]] [--compare [file]]
     fang cert        <file.fg> [-o <cert.json>] [--solver builtin|z3|auto]
     fang cert        --verify <cert.json>
     fang batch                 Run high-throughput NDJSON batch worker on stdio
@@ -31,7 +32,7 @@ USAGE:
     fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
     fang bindgen     <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>]
     fang lsp                   Start headless stdio Language Server
-    fang mcp                   Start built-in stdio MCP server (11 tools for any AI)
+    fang mcp                   Start built-in stdio MCP server (12 tools for any AI)
     fang doctor                Check local toolchain (rustc, wasm32, z3, gcc/clang)
     fang agent-setup [dir]     Generate universal AI configs (AGENTS/CLAUDE/GEMINI, .mcp.json, SKILL.md)
     fang init        <dir>     Scaffold a new Fang project
@@ -389,6 +390,7 @@ Use `fang` to write, formally verify, test, explain, and export safe `.fg` code 
 - `fang repair <file.fg> [--apply] --format json` — auto-synthesize `requires {...}` preconditions and re-verify.\n\
 - `fang witness <file.fg> --format json` — replay counterexamples in the interpreter and emit `#[test]` repro functions.\n\
 - `fang bench [file.fg] --format json` — benchmark parse, typecheck, VCGen, cold proof, and cached proof times.\n\
+- `fang eval [--format json] [--record [file]] [--compare [file]]` — locked deterministic scorecard across versions.\n\
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>` — tamper-evident SHA-256 proof certificates.\n\
 - `fang batch` — high-throughput NDJSON worker on stdio (zero per-request spawn overhead).\n\
 - `fang test [file.fg] --format json` — verifies contracts and runs all `#[test]` functions.\n\
@@ -399,7 +401,7 @@ Use `fang` to write, formally verify, test, explain, and export safe `.fg` code 
 - `fang build [file.fg] --target wasm32-unknown-unknown` — cross-compile to WebAssembly.\n\
 - `fang doctor` — check local toolchain status.\n\
 - `fang lsp` — headless stdio Language Server.\n\
-- `fang mcp` — built-in stdio MCP server (11 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`).\n\n\
+- `fang mcp` — built-in stdio MCP server (12 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`).\n\n\
 ## Embedded Stdlib\n\
 `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`\n\n\
 ## MCP Config (Claude Code / Gemini / Antigravity / Codex / Cursor / Windsurf / custom)\n\
@@ -417,6 +419,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang repair <file.fg> [--apply] --format json`\n\
 - `fang witness <file.fg> --format json`\n\
 - `fang bench [file.fg] --format json`\n\
+- `fang eval [--format json] [--record [file]] [--compare [file]]`\n\
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`\n\
 - `fang batch` (NDJSON stdio worker)\n\
 - `fang test [file.fg] --format json`\n\
@@ -425,7 +428,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang build <file.fg> --backend c --emit-c`\n\
 - `fang doctor`\n\
 - `fang lsp` (headless stdio LSP server)\n\
-- `fang mcp` (11 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`)\n\n\
+- `fang mcp` (12 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`)\n\n\
 ## Language & Verification Features\n\n\
 - Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)\n\
 - Embedded stdlib: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`\n\

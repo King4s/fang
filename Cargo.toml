@@ -1,6 +1,6 @@
 [package]
 name = "fang"
-version = "2026.12.21+0256"
+version = "2026.12.21+0300"
 edition = "2021"
 license = "Apache-2.0"
 description = "Fang: A lightweight, Windows-first verified systems language inspired by Anthropic's Rattle"

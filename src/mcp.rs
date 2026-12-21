@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::interp;
 use crate::json::{diags_to_json, parse_json, report_to_json, JsonValue};
 use crate::loader::load_program_from_file;
-use crate::mcp_tools::{call_bindgen, call_build, call_cert, call_repair, call_witness};
+use crate::mcp_tools::{call_bindgen, call_build, call_cert, call_eval, call_repair, call_witness};
 use crate::prover::SolverMode;
 use crate::{check_source, typecheck, verify_program};
 
@@ -231,6 +231,17 @@ fn tools_list() -> JsonValue {
                     ]),
                 ),
             ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_eval".into())),
+                ("description", JsonValue::Str("Run Fang's locked deterministic evaluation scorecard (proofs, auto-repair, witnesses, soundness fuzz, speed).".into())),
+                (
+                    "inputSchema",
+                    JsonValue::obj(vec![
+                        ("type", JsonValue::Str("object".into())),
+                        ("properties", JsonValue::obj(vec![])),
+                    ]),
+                ),
+            ]),
         ]),
     )])
 }
@@ -259,6 +270,7 @@ fn handle_tool_call(id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
         "fang_witness" => call_witness(args, solver),
         "fang_cert" => call_cert(args, solver),
         "fang_bindgen" => call_bindgen(args, solver),
+        "fang_eval" => call_eval(),
         _ => return jsonrpc_error(id, -32602, &format!("unknown tool: {}", name)),
     };
     jsonrpc_ok(id, res)
