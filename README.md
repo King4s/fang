@@ -1,10 +1,12 @@
-# Fang v1.1
+# Fang
 
 **Fang** is a **100% headless, zero-GUI, zero-dependency** verified systems language built specifically for **AI agents** — portable across **Windows, Linux, macOS, and WebAssembly**, and embeddable anywhere.
 
 Inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle), any AI model or pipeline — **Claude Code, Gemini / Antigravity, Codex, Cursor, Windsurf, or custom orchestrators** — can drop Fang into any project, auto-repair and formally verify `.fg` modules, sign them with SHA-256 proof certificates, and export them to **C, TypeScript, JS/WASM, Python, Go, Rust, or LLM tool JSON**.
 
-## Highlights in v1.1
+> **Versioning:** Fang uses date-and-time CalVer (`YYYY.M.D+HHMM`, e.g. `2026.12.21+0241`).
+
+## Highlights
 
 - **Headless & Pure AI by Design**: Zero GUI libraries, zero editor bloat, zero external Rust crate dependencies. Everything runs over clean CLI, JSON, NDJSON batch, stdio MCP, and stdio LSP interfaces.
 - **Verified Contract Auto-Repair (`fang repair`)**: Automatically synthesizes minimal `requires { ... }` preconditions for failing VCs (overflow, div-by-zero, bounds, shift, `sqrt_f64`), splices them in, and re-verifies every proof.

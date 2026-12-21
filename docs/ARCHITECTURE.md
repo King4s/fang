@@ -1,4 +1,4 @@
-# Fang v1.1 Architecture
+# Fang Architecture
 
 ```text
 .fg files + fang.toml + embedded stdlib (stdlib.rs)

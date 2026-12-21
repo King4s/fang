@@ -1,6 +1,10 @@
-# AGENTS.md — Working with Fang v1.1 (Headless / Pure AI)
+# AGENTS.md — Working with Fang (Headless / Pure AI)
 
-**Fang v1.1** is a zero-GUI, zero-dependency, cross-platform (Windows, Linux, macOS, WASM32) verified systems language built for any AI agent and embeddable anywhere.
+**Fang** is a zero-GUI, zero-dependency, cross-platform (Windows, Linux, macOS, WASM32) verified systems language built for any AI agent and embeddable anywhere.
+
+## Versioning Policy
+
+- **Always use date-and-time CalVer (`YYYY.M.D+HHMM`, e.g. `2026.12.21+0241`).** Never bump major/minor SemVer.
 
 ## Commands (Any AI Agent)
 

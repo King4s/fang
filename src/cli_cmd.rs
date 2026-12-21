@@ -572,11 +572,12 @@ Use `fang` to write, formally verify, test, explain, and export safe `.fg` code 
     let mcp_json = "{\n  \"mcpServers\": {\n    \"fang\": {\n      \"command\": \"fang\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";
     let skill_md = "---\n\
 name: fang\n\
-description: Headless, zero-dependency verified systems language for AI agents. Write, auto-repair, formally verify, certify (SHA-256), test, explain, and export Fang v1.1 (.fg) modules to C, TS/JS/WASM, Python, Go, Rust, or LLM tool JSON via CLI, NDJSON batch, LSP, or the 10-tool fang mcp server.\n\
+description: Headless, zero-dependency verified systems language for AI agents. Write, auto-repair, formally verify, certify (SHA-256), test, explain, and export Fang (.fg) modules to C, TS/JS/WASM, Python, Go, Rust, or LLM tool JSON via CLI, NDJSON batch, LSP, or the 10-tool fang mcp server.\n\
 ---\n\n\
-# Fang v1.1 Language Skill (Headless / Pure AI)\n\n\
-Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Windsurf, custom pipelines).\n\n\
+# Fang Language Skill (Headless / Pure AI)\n\n\
+Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Windsurf, custom pipelines). Versions use date-and-time CalVer (`YYYY.M.D+HHMM`).\n\n\
 ## Key Commands\n\n\
+- `fang agent-setup [dir]` (drops `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `skills/fang/SKILL.md` into any project)\n\
 - `fang check [file.fg] --cache --format json`\n\
 - `fang repair <file.fg> [--apply] --format json`\n\
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`\n\
@@ -588,7 +589,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang doctor`\n\
 - `fang lsp` (headless stdio LSP server)\n\
 - `fang mcp` (10 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_cert`, `fang_bindgen`)\n\n\
-## v1.1 Features\n\n\
+## Language & Verification Features\n\n\
 - Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)\n\
 - Embedded stdlib: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`\n\
 - Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)\n\
@@ -628,8 +629,8 @@ pub fn cmd_init(args: &[String]) -> i32 {
         .and_then(|s| s.to_str())
         .unwrap_or("fang_app");
     let toml = format!(
-        "[package]\nname = \"{}\"\nversion = \"1.1.0\"\nentry = \"src/main.fg\"\n\n[verify]\nsolver = \"builtin\"\n",
-        name
+        "[package]\nname = \"{}\"\nversion = \"{}\"\nentry = \"src/main.fg\"\n\n[verify]\nsolver = \"builtin\"\n",
+        name, VERSION
     );
     let main_fg = r#"import "std/math.fg";
 
@@ -640,7 +641,7 @@ fn test_clamp() {
 }
 
 fn main() {
-    println("Hello from Fang v1.1!");
+    println("Hello from Fang!");
     println(clamp_i64(150, 0, 100));
 }
 "#;
