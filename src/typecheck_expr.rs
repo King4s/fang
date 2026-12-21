@@ -434,8 +434,16 @@ impl TypeChecker {
             | BinOp::Div
             | BinOp::Mod => {
                 let hint = expected.filter(|t| t.is_numeric());
-                let lt = self.check_expr(lhs, hint);
-                let rt = self.check_expr(rhs, Some(&lt));
+                let (lt, rt) = if hint.is_none() && matches!(lhs.kind, ExprKind::IntLit(_)) {
+                    let rt = self.check_expr(rhs, None);
+                    let lhs_hint = if rt.is_int() { Some(&rt) } else { None };
+                    let lt = self.check_expr(lhs, lhs_hint);
+                    (lt, rt)
+                } else {
+                    let lt = self.check_expr(lhs, hint);
+                    let rt = self.check_expr(rhs, Some(&lt));
+                    (lt, rt)
+                };
                 if !lt.is_numeric() {
                     self.errors.push(Diagnostic::error(
                         "E0228",
@@ -454,8 +462,16 @@ impl TypeChecker {
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
                 let hint = expected.filter(|t| t.is_int());
-                let lt = self.check_expr(lhs, hint);
-                let rt = self.check_expr(rhs, Some(&lt));
+                let (lt, rt) = if hint.is_none() && matches!(lhs.kind, ExprKind::IntLit(_)) {
+                    let rt = self.check_expr(rhs, None);
+                    let lhs_hint = if rt.is_int() { Some(&rt) } else { None };
+                    let lt = self.check_expr(lhs, lhs_hint);
+                    (lt, rt)
+                } else {
+                    let lt = self.check_expr(lhs, hint);
+                    let rt = self.check_expr(rhs, Some(&lt));
+                    (lt, rt)
+                };
                 if !lt.is_int() {
                     self.errors.push(Diagnostic::error(
                         "E0228",

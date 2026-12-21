@@ -19,6 +19,8 @@ pub struct EvalScorecard {
     pub repair_total: usize,
     pub witness_confirmed: usize,
     pub witness_total: usize,
+    pub real_world_passed: usize,
+    pub real_world_total: usize,
     pub fuzz_total: usize,
     pub fuzz_proved: usize,
     pub fuzz_rejected: usize,
@@ -107,6 +109,17 @@ pub fn run_scorecard() -> EvalScorecard {
         }
     }
 
+    // Locked 4 real-world systems tasks (packet parser, RLE, ledger, ASCII parse + sort).
+    let rw_suite = real_world_tasks();
+    let mut real_world_passed = 0usize;
+    for (_, src) in &rw_suite {
+        if let Ok(checked) = check_source(src) {
+            if verify_program(&checked, SolverMode::Builtin).is_ok() {
+                real_world_passed += 1;
+            }
+        }
+    }
+
     // Locked 200-program deterministic soundness fuzz.
     let (fuzz_total, fuzz_proved, fuzz_rejected, soundness_bugs) = run_locked_fuzz();
 
@@ -130,6 +143,8 @@ pub fn run_scorecard() -> EvalScorecard {
         repair_total: rep_suite.len(),
         witness_confirmed,
         witness_total: wit_suite.len(),
+        real_world_passed,
+        real_world_total: rw_suite.len(),
         fuzz_total,
         fuzz_proved,
         fuzz_rejected,
@@ -290,6 +305,15 @@ fn witness_tasks() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+fn real_world_tasks() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("rw_packet_parser", "struct Pkt { ver: u8, kind: u8, len: usize, csum: u32 }\nenum PktRes { Ok(Pkt), Err(u8) }\n#[total]\npub fn parse(buf: &[u8]) -> PktRes { if buf.len() < 6 { return PktRes::Err(1); } if buf[0] != 0xFA || buf[1] != 0x47 { return PktRes::Err(2); } let plen = (buf[4] as usize) * 256 + (buf[5] as usize); if plen > 65535 || 6 + plen > buf.len() { return PktRes::Err(3); } let mut sum: u32 = 0; let mut i: usize = 0; while i < plen invariant { i <= plen && 6 + plen <= buf.len() && sum <= 65535 } decreases { plen - i } { sum = (sum + (buf[6 + i] as u32)) & 0xFFFF; i = i + 1; } PktRes::Ok(Pkt { ver: buf[2], kind: buf[3], len: plen, csum: sum }) }"),
+        ("rw_rle_encode", "#[total]\npub fn rle(src: &[u8]) -> Vec<u8> requires { src.len() <= 10000 } { let mut out: Vec<u8> = vec_new(); let mut i: usize = 0; while i < src.len() invariant { i <= src.len() } decreases { src.len() - i } { let val = src[i]; let mut run: usize = 1; while i + run < src.len() && run < 255 && src[i + run] == val invariant { run >= 1 && run <= 255 && i + run <= src.len() } decreases { 255 - run } { run = run + 1; } out.push(run as u8); out.push(val); i = i + run; } out }"),
+        ("rw_ledger", "struct Ledger { a: i64, b: i64, tx: u64 }\nenum LRes { Ok(Ledger), Err(i64) }\n#[total]\npub fn xfer(l: Ledger, amt: i64) -> LRes requires { l.a >= 0 && l.a <= 1000000000 && l.b >= 0 && l.b <= 1000000000 && l.tx < 1000000000 } { if amt <= 0 { return LRes::Err(1); } if amt > l.a { return LRes::Err(2); } let n = Ledger { a: l.a - amt, b: l.b + amt, tx: l.tx + 1 }; assert { n.a + n.b == l.a + l.b }; LRes::Ok(n) }"),
+        ("rw_parse_sort", "enum URes { Ok(u64), Err(u8) }\n#[total]\npub fn parse_u64(buf: &[u8], s: usize, e: usize) -> URes requires { s <= e && e <= buf.len() } { if s == e { return URes::Err(1); } let mut acc: u64 = 0; let mut i: usize = s; while i < e invariant { i >= s && i <= e && e <= buf.len() } decreases { e - i } { let ch = buf[i]; if ch < 48 || ch > 57 { return URes::Err(2); } let d = (ch - 48) as u64; if acc > (18446744073709551615 - d) / 10 { return URes::Err(3); } acc = acc * 10 + d; i = i + 1; } URes::Ok(acc) }\n#[total]\npub fn sort(buf: &mut [i64]) requires { buf.len() <= 10000 } { if buf.len() < 2 { return; } let mut i: usize = 1; while i < buf.len() invariant { i >= 1 && i <= buf.len() } decreases { buf.len() - i } { let key = buf[i]; let mut j: usize = i; while j > 0 && buf[j - 1] > key invariant { j <= i && i < buf.len() } decreases { j } { buf[j] = buf[j - 1]; j = j - 1; } buf[j] = key; i = i + 1; } }"),
+    ]
+}
+
 pub fn scorecard_to_json(sc: &EvalScorecard) -> JsonValue {
     let tasks = sc
         .proof_tasks
@@ -305,6 +329,8 @@ pub fn scorecard_to_json(sc: &EvalScorecard) -> JsonValue {
         ("repair_total", JsonValue::Int(sc.repair_total as i64)),
         ("witness_confirmed", JsonValue::Int(sc.witness_confirmed as i64)),
         ("witness_total", JsonValue::Int(sc.witness_total as i64)),
+        ("real_world_passed", JsonValue::Int(sc.real_world_passed as i64)),
+        ("real_world_total", JsonValue::Int(sc.real_world_total as i64)),
         ("fuzz_total", JsonValue::Int(sc.fuzz_total as i64)),
         ("fuzz_proved", JsonValue::Int(sc.fuzz_proved as i64)),
         ("fuzz_rejected", JsonValue::Int(sc.fuzz_rejected as i64)),
@@ -349,6 +375,7 @@ pub fn format_scorecard_text(sc: &EvalScorecard, prev: Option<&JsonValue>) -> St
     row("Proof tasks:", sc.proof_passed as i64, "proof_passed", &format!("/{}", sc.proof_total), &mut out);
     row("Auto-repair:", sc.repair_passed as i64, "repair_passed", &format!("/{}", sc.repair_total), &mut out);
     row("Witness confirmed:", sc.witness_confirmed as i64, "witness_confirmed", &format!("/{}", sc.witness_total), &mut out);
+    row("Real-world tasks:", sc.real_world_passed as i64, "real_world_passed", &format!("/{}", sc.real_world_total), &mut out);
     row("Soundness bugs:", sc.soundness_bugs as i64, "soundness_bugs", "", &mut out);
     row("Fuzz proved:", sc.fuzz_proved as i64, "fuzz_proved", &format!("/{}", sc.fuzz_total), &mut out);
     row("Cold prove median:", sc.cold_prove_us as i64, "cold_prove_us", " us", &mut out);

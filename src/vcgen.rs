@@ -77,6 +77,10 @@ impl<'a> VcGen<'a> {
     }
 
     pub(crate) fn assume_type_bounds(&mut self, term: &Term, ty: &Type) {
+        self.assume_type_bounds_depth(term, ty, 0);
+    }
+
+    fn assume_type_bounds_depth(&mut self, term: &Term, ty: &Type, depth: usize) {
         if let Some((min, max)) = ty.int_bounds() {
             self.path_conds.push(Formula::Ge(term.clone(), Term::Int(min)));
             self.path_conds.push(Formula::Le(term.clone(), Term::Int(max)));
@@ -88,6 +92,15 @@ impl<'a> VcGen<'a> {
             } else {
                 self.path_conds
                     .push(Formula::Le(len_t, Term::Int(u64::MAX as i128)));
+            }
+        } else if let Type::Struct(name) = ty {
+            if depth < 3 {
+                if let Some(def) = self.checked.struct_map.get(name).cloned() {
+                    for fld in def.fields {
+                        let ft = Term::Field(Box::new(term.clone()), fld.name);
+                        self.assume_type_bounds_depth(&ft, &fld.ty, depth + 1);
+                    }
+                }
             }
         }
     }

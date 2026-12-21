@@ -320,6 +320,12 @@ impl<'a> VcGen<'a> {
                     );
                 }
                 let sel = Term::Select(Box::new(bt), Box::new(it));
+                if check_runtime {
+                    if let Some((min, max)) = ty.int_bounds() {
+                        self.seq_facts.push(Formula::Ge(sel.clone(), Term::Int(min)));
+                        self.seq_facts.push(Formula::Le(sel.clone(), Term::Int(max)));
+                    }
+                }
                 if ty == Type::Bool {
                     SymVal::Bool(Formula::Ne(sel, Term::Int(0)))
                 } else {
@@ -360,6 +366,12 @@ impl<'a> VcGen<'a> {
             ExprKind::FieldAccess { base, field } => {
                 let bt = self.eval_term(base, check_runtime);
                 let fld = Term::Field(Box::new(bt), field.clone());
+                if check_runtime {
+                    if let Some((min, max)) = ty.int_bounds() {
+                        self.seq_facts.push(Formula::Ge(fld.clone(), Term::Int(min)));
+                        self.seq_facts.push(Formula::Le(fld.clone(), Term::Int(max)));
+                    }
+                }
                 if ty == Type::Bool {
                     SymVal::Bool(Formula::Ne(fld, Term::Int(0)))
                 } else {
@@ -472,7 +484,19 @@ impl<'a> VcGen<'a> {
                 }
                 self.fresh_sym("shift", res_ty)
             }
-            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+            BinOp::BitAnd => {
+                let lt = self.eval_term(lhs, check_runtime);
+                let rt = self.eval_term(rhs, check_runtime);
+                let res = self.fresh_sym("bit", res_ty);
+                if res_ty.is_unsigned() {
+                    if let SymVal::Int(ref bt) = res {
+                        self.seq_facts.push(Formula::Le(bt.clone(), lt));
+                        self.seq_facts.push(Formula::Le(bt.clone(), rt));
+                    }
+                }
+                res
+            }
+            BinOp::BitOr | BinOp::BitXor => {
                 let _lt = self.eval_term(lhs, check_runtime);
                 let _rt = self.eval_term(rhs, check_runtime);
                 self.fresh_sym("bit", res_ty)
