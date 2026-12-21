@@ -1,0 +1,11 @@
+/target
+*.exe
+*.pdb
+*.wasm
+*.smt2
+*.generated.rs
+*.lib
+*.exp
+*.ilk
+.DS_Store
+Thumbs.db

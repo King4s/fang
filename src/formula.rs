@@ -1,0 +1,241 @@
+use std::collections::BTreeSet;
+use std::fmt;
+
+use crate::ast::{Block, Expr, ExprKind, Span, Stmt};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Term {
+    Int(i128),
+    Var(String),
+    Add(Box<Term>, Box<Term>),
+    Sub(Box<Term>, Box<Term>),
+    Mul(Box<Term>, Box<Term>),
+    Div(Box<Term>, Box<Term>),
+    Mod(Box<Term>, Box<Term>),
+    Neg(Box<Term>),
+    Len(Box<Term>),
+    Field(Box<Term>, String),
+    Select(Box<Term>, Box<Term>),
+    Ite(Box<Formula>, Box<Term>, Box<Term>),
+    App(String, Vec<Term>),
+}
+
+impl Term {
+    pub fn add(a: Term, b: Term) -> Term {
+        Term::Add(Box::new(a), Box::new(b))
+    }
+    pub fn sub(a: Term, b: Term) -> Term {
+        Term::Sub(Box::new(a), Box::new(b))
+    }
+    pub fn mul(a: Term, b: Term) -> Term {
+        Term::Mul(Box::new(a), Box::new(b))
+    }
+    pub fn div(a: Term, b: Term) -> Term {
+        Term::Div(Box::new(a), Box::new(b))
+    }
+    pub fn rem(a: Term, b: Term) -> Term {
+        Term::Mod(Box::new(a), Box::new(b))
+    }
+    pub fn neg(a: Term) -> Term {
+        Term::Neg(Box::new(a))
+    }
+}
+
+impl fmt::Display for Term {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Term::Int(n) => write!(f, "{}", n),
+            Term::Var(v) => write!(f, "{}", v),
+            Term::Add(a, b) => write!(f, "({} + {})", a, b),
+            Term::Sub(a, b) => write!(f, "({} - {})", a, b),
+            Term::Mul(a, b) => write!(f, "({} * {})", a, b),
+            Term::Div(a, b) => write!(f, "({} / {})", a, b),
+            Term::Mod(a, b) => write!(f, "({} % {})", a, b),
+            Term::Neg(a) => write!(f, "(-{})", a),
+            Term::Len(a) => write!(f, "len({})", a),
+            Term::Field(a, fld) => write!(f, "{}.{}", a, fld),
+            Term::Select(a, i) => write!(f, "{}[{}]", a, i),
+            Term::Ite(c, t, e) => write!(f, "(if {} then {} else {})", c, t, e),
+            Term::App(name, args) => {
+                let s: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+                write!(f, "{}({})", name, s.join(", "))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Formula {
+    Bool(bool),
+    Atom(String),
+    Eq(Term, Term),
+    Ne(Term, Term),
+    Lt(Term, Term),
+    Le(Term, Term),
+    Gt(Term, Term),
+    Ge(Term, Term),
+    Not(Box<Formula>),
+    And(Vec<Formula>),
+    Or(Vec<Formula>),
+    Implies(Box<Formula>, Box<Formula>),
+}
+
+impl Formula {
+    pub fn not(a: Formula) -> Formula {
+        Formula::Not(Box::new(a))
+    }
+    pub fn implies(a: Formula, b: Formula) -> Formula {
+        Formula::Implies(Box::new(a), Box::new(b))
+    }
+    pub fn and_all(items: Vec<Formula>) -> Formula {
+        match items.len() {
+            0 => Formula::Bool(true),
+            1 => items.into_iter().next().unwrap(),
+            _ => Formula::And(items),
+        }
+    }
+}
+
+impl fmt::Display for Formula {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Formula::Bool(b) => write!(f, "{}", b),
+            Formula::Atom(a) => write!(f, "{}", a),
+            Formula::Eq(a, b) => write!(f, "({} == {})", a, b),
+            Formula::Ne(a, b) => write!(f, "({} != {})", a, b),
+            Formula::Lt(a, b) => write!(f, "({} < {})", a, b),
+            Formula::Le(a, b) => write!(f, "({} <= {})", a, b),
+            Formula::Gt(a, b) => write!(f, "({} > {})", a, b),
+            Formula::Ge(a, b) => write!(f, "({} >= {})", a, b),
+            Formula::Not(a) => write!(f, "(!{})", a),
+            Formula::And(v) => {
+                let s: Vec<String> = v.iter().map(|x| x.to_string()).collect();
+                write!(f, "({})", s.join(" && "))
+            }
+            Formula::Or(v) => {
+                let s: Vec<String> = v.iter().map(|x| x.to_string()).collect();
+                write!(f, "({})", s.join(" || "))
+            }
+            Formula::Implies(a, b) => write!(f, "({} ==> {})", a, b),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VcKind {
+    Precondition,
+    Postcondition,
+    Overflow,
+    DivByZero,
+    BoundsCheck,
+    Assertion,
+    LoopInvariantInit,
+    LoopInvariantPreserved,
+    LoopTerminationNonNeg,
+    LoopTerminationDecreases,
+}
+
+impl fmt::Display for VcKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            VcKind::Precondition => "precondition",
+            VcKind::Postcondition => "postcondition",
+            VcKind::Overflow => "overflow-free",
+            VcKind::DivByZero => "div-by-zero",
+            VcKind::BoundsCheck => "bounds-check",
+            VcKind::Assertion => "assertion",
+            VcKind::LoopInvariantInit => "invariant-init",
+            VcKind::LoopInvariantPreserved => "invariant-preserved",
+            VcKind::LoopTerminationNonNeg => "decreases-non-neg",
+            VcKind::LoopTerminationDecreases => "decreases-strictly",
+        };
+        write!(f, "{}", s)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VerificationCondition {
+    pub id: usize,
+    pub function: String,
+    pub kind: VcKind,
+    pub description: String,
+    pub span: Span,
+    pub premises: Vec<Formula>,
+    pub goal: Formula,
+}
+
+#[derive(Debug, Clone)]
+pub enum SymVal {
+    Int(Term),
+    Bool(Formula),
+}
+
+impl SymVal {
+    pub fn into_term(self) -> Term {
+        match self {
+            SymVal::Int(t) => t,
+            SymVal::Bool(f) => Term::Ite(Box::new(f), Box::new(Term::Int(1)), Box::new(Term::Int(0))),
+        }
+    }
+    pub fn into_formula(self) -> Formula {
+        match self {
+            SymVal::Bool(f) => f,
+            SymVal::Int(t) => Formula::Ne(t, Term::Int(0)),
+        }
+    }
+}
+
+pub fn merge_sym_val(cond: &Formula, t: &SymVal, e: &SymVal) -> SymVal {
+    if std::mem::discriminant(t) == std::mem::discriminant(e) {
+        match (t, e) {
+            (SymVal::Int(a), SymVal::Int(b)) if a == b => return SymVal::Int(a.clone()),
+            (SymVal::Bool(a), SymVal::Bool(b)) if a == b => return SymVal::Bool(a.clone()),
+            (SymVal::Int(a), SymVal::Int(b)) => {
+                return SymVal::Int(Term::Ite(
+                    Box::new(cond.clone()),
+                    Box::new(a.clone()),
+                    Box::new(b.clone()),
+                ));
+            }
+            (SymVal::Bool(a), SymVal::Bool(b)) => {
+                return SymVal::Bool(Formula::Or(vec![
+                    Formula::And(vec![cond.clone(), a.clone()]),
+                    Formula::And(vec![Formula::not(cond.clone()), b.clone()]),
+                ]));
+            }
+            _ => unreachable!(),
+        }
+    }
+    SymVal::Int(Term::Ite(
+        Box::new(cond.clone()),
+        Box::new(t.clone().into_term()),
+        Box::new(e.clone().into_term()),
+    ))
+}
+
+pub fn collect_modified_vars(block: &Block, out: &mut BTreeSet<String>) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Assign { name, .. } => {
+                out.insert(name.clone());
+            }
+            Stmt::While { body, .. } => {
+                collect_modified_vars(body, out);
+            }
+            Stmt::Expr(expr) => collect_modified_in_expr(expr, out),
+            _ => {}
+        }
+    }
+    if let Some(tail) = &block.tail {
+        collect_modified_in_expr(tail, out);
+    }
+}
+
+fn collect_modified_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    if let ExprKind::If { then_branch, else_branch, .. } = &expr.kind {
+        collect_modified_vars(then_branch, out);
+        if let Some(eb) = else_branch {
+            collect_modified_vars(eb, out);
+        }
+    }
+}

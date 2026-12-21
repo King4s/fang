@@ -1,0 +1,11 @@
+// Deliberately unsafe program to demonstrate Fang catching bugs at compile time.
+
+pub fn unsafe_inc(x: u8) -> u8 {
+    // Error: x may be 255, so x + 1 can overflow u8!
+    x + 1
+}
+
+pub fn unsafe_at(buf: &[i64], index: usize) -> i64 {
+    // Error: no `requires { index < buf.len() }` precondition!
+    buf[index]
+}

@@ -1,0 +1,35 @@
+// Overflow-free midpoint calculation:
+// Proves `hi - lo` does not underflow, `/ 2` does not divide by zero,
+// `lo + (hi - lo) / 2` does not overflow, AND `lo <= result < hi`.
+#[total]
+pub fn midpoint(lo: usize, hi: usize) -> usize
+    requires { lo < hi }
+    ensures { lo <= result && result < hi }
+{
+    lo + (hi - lo) / 2
+}
+
+// Counts halving-like steps until reaching target (terminating loop proof).
+#[total]
+pub fn count_steps(start: usize, target: usize) -> usize
+    requires { start <= target && target <= 10000 }
+    ensures { result == target - start }
+{
+    let mut cur: usize = start;
+    let mut steps: usize = 0;
+    while cur < target
+        invariant { start <= cur && cur <= target }
+        invariant { steps == cur - start }
+        decreases { target - cur }
+    {
+        cur = cur + 1;
+        steps = steps + 1;
+    }
+    steps
+}
+
+fn main() {
+    let mid = midpoint(10, 21);
+    println(mid);
+    println(count_steps(10, mid));
+}

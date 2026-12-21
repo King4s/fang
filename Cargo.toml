@@ -1,0 +1,16 @@
+[package]
+name = "fang"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Fang: A lightweight, Windows-first verified systems language inspired by Anthropic's Rattle"
+
+[lib]
+name = "fang"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fang"
+path = "src/main.rs"
+
+[dependencies]

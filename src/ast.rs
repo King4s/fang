@@ -1,0 +1,415 @@
+use std::collections::HashMap;
+use std::fmt;
+
+/// Source span with 1-based line and column coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Span {
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+}
+
+impl Span {
+    pub fn new(line: usize, col: usize, len: usize) -> Self {
+        Self { line, col, len: len.max(1) }
+    }
+}
+
+/// Severity of a compiler or verifier diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+    Note,
+}
+
+impl fmt::Display for Severity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Severity::Error => write!(f, "error"),
+            Severity::Warning => write!(f, "warning"),
+            Severity::Note => write!(f, "note"),
+        }
+    }
+}
+
+/// A structured diagnostic tied to a source span.
+#[derive(Debug, Clone)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub code: &'static str,
+    pub message: String,
+    pub span: Span,
+    pub notes: Vec<String>,
+}
+
+impl Diagnostic {
+    pub fn error(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            severity: Severity::Error,
+            code,
+            message: message.into(),
+            span,
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn warning(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            severity: Severity::Warning,
+            code,
+            message: message.into(),
+            span,
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.notes.push(note.into());
+        self
+    }
+
+    /// Format diagnostic with source line snippet and caret indicator.
+    pub fn render(&self, filename: &str, source: &str) -> String {
+        let mut out = format!("{}: {}[{}]: {}\n", filename, self.severity, self.code, self.message);
+        if self.span.line > 0 {
+            out.push_str(&format!("  --> {}:{}:{}\n", filename, self.span.line, self.span.col));
+            if let Some(line_str) = source.lines().nth(self.span.line.saturating_sub(1)) {
+                let gutter = format!("{}", self.span.line);
+                let pad = " ".repeat(gutter.len());
+                out.push_str(&format!("   {} |\n", pad));
+                out.push_str(&format!("   {} | {}\n", gutter, line_str));
+                let col_offset = self.span.col.saturating_sub(1);
+                let max_len = line_str.len().saturating_sub(col_offset).max(1);
+                let caret_len = self.span.len.min(max_len).max(1);
+                out.push_str(&format!(
+                    "   {} | {}{}\n",
+                    pad,
+                    " ".repeat(col_offset),
+                    "^".repeat(caret_len)
+                ));
+            }
+        }
+        for note in &self.notes {
+            out.push_str(&format!("   = note: {}\n", note));
+        }
+        out
+    }
+}
+
+/// Language types in Fang.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Type {
+    I64,
+    U64,
+    I32,
+    U32,
+    U8,
+    Usize,
+    Bool,
+    Unit,
+    Slice(Box<Type>),
+    Array(Box<Type>, usize),
+    Struct(String),
+}
+
+impl Type {
+    /// Mathematical integer bounds `(min, max)` on 64-bit targets.
+    pub fn int_bounds(&self) -> Option<(i128, i128)> {
+        match self {
+            Type::I64 => Some((i64::MIN as i128, i64::MAX as i128)),
+            Type::U64 | Type::Usize => Some((0, u64::MAX as i128)),
+            Type::I32 => Some((i32::MIN as i128, i32::MAX as i128)),
+            Type::U32 => Some((0, u32::MAX as i128)),
+            Type::U8 => Some((0, u8::MAX as i128)),
+            _ => None,
+        }
+    }
+
+    pub fn is_int(&self) -> bool {
+        self.int_bounds().is_some()
+    }
+
+    pub fn is_signed(&self) -> bool {
+        matches!(self, Type::I64 | Type::I32)
+    }
+
+    pub fn is_unsigned(&self) -> bool {
+        matches!(self, Type::U64 | Type::U32 | Type::U8 | Type::Usize)
+    }
+
+    pub fn is_seq(&self) -> bool {
+        matches!(self, Type::Slice(_) | Type::Array(_, _))
+    }
+
+    pub fn elem_type(&self) -> Option<&Type> {
+        match self {
+            Type::Slice(inner) | Type::Array(inner, _) => Some(inner),
+            _ => None,
+        }
+    }
+
+    pub fn is_ffi_safe(&self) -> bool {
+        matches!(
+            self,
+            Type::I64 | Type::U64 | Type::I32 | Type::U32 | Type::U8 | Type::Usize | Type::Bool | Type::Unit
+        )
+    }
+
+    pub fn from_name(name: &str) -> Option<Type> {
+        match name {
+            "i64" => Some(Type::I64),
+            "u64" => Some(Type::U64),
+            "i32" => Some(Type::I32),
+            "u32" => Some(Type::U32),
+            "u8" => Some(Type::U8),
+            "usize" => Some(Type::Usize),
+            "bool" => Some(Type::Bool),
+            "unit" => Some(Type::Unit),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::I64 => write!(f, "i64"),
+            Type::U64 => write!(f, "u64"),
+            Type::I32 => write!(f, "i32"),
+            Type::U32 => write!(f, "u32"),
+            Type::U8 => write!(f, "u8"),
+            Type::Usize => write!(f, "usize"),
+            Type::Bool => write!(f, "bool"),
+            Type::Unit => write!(f, "()"),
+            Type::Slice(t) => write!(f, "&[{}]", t),
+            Type::Array(t, n) => write!(f, "[{}; {}]", t, n),
+            Type::Struct(name) => write!(f, "{}", name),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FnAttrs {
+    pub total: bool,
+    pub trusted: bool,
+    pub unproved: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDef {
+    pub name: String,
+    pub is_pub: bool,
+    pub fields: Vec<FieldDef>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpecFn {
+    pub name: String,
+    pub is_pub: bool,
+    pub params: Vec<Param>,
+    pub ret_type: Type,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub name: String,
+    pub is_pub: bool,
+    pub attrs: FnAttrs,
+    pub params: Vec<Param>,
+    pub ret_type: Type,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub structs: Vec<StructDef>,
+    pub specs: Vec<SpecFn>,
+    pub functions: Vec<Function>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let {
+        name: String,
+        mutable: bool,
+        ty: Option<Type>,
+        value: Expr,
+        span: Span,
+    },
+    Assign {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
+    While {
+        cond: Expr,
+        invariants: Vec<Expr>,
+        decreases: Option<Expr>,
+        body: Block,
+        span: Span,
+    },
+    Assert {
+        expr: Expr,
+        span: Span,
+    },
+    Assume {
+        expr: Expr,
+        span: Span,
+    },
+    Return {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Print {
+        expr: Expr,
+        newline: bool,
+        span: Span,
+    },
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Implies,
+}
+
+impl fmt::Display for BinOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Mod => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+            BinOp::Implies => "==>",
+        };
+        write!(f, "{}", s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+impl fmt::Display for UnOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UnOp::Neg => write!(f, "-"),
+            UnOp::Not => write!(f, "!"),
+        }
+    }
+}
+
+/// Expression node with unique ID and source span.
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub id: usize,
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    IntLit(i128),
+    BoolLit(bool),
+    Var(String),
+    Result,
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Unary(UnOp, Box<Expr>),
+    If {
+        cond: Box<Expr>,
+        then_branch: Block,
+        else_branch: Option<Block>,
+    },
+    Call {
+        callee: String,
+        args: Vec<Expr>,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Len(Box<Expr>),
+    ArrayLit(Vec<Expr>),
+    StructLit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    FieldAccess {
+        base: Box<Expr>,
+        field: String,
+    },
+    Cast {
+        expr: Box<Expr>,
+        ty: Type,
+    },
+}
+
+/// Type-checked program with resolved types for every expression ID.
+#[derive(Debug, Clone)]
+pub struct CheckedProgram {
+    pub program: Program,
+    pub expr_types: HashMap<usize, Type>,
+    pub struct_map: HashMap<String, StructDef>,
+    pub spec_map: HashMap<String, SpecFn>,
+    pub fn_map: HashMap<String, Function>,
+    pub axiom_deps: HashMap<String, Vec<String>>,
+    pub warnings: Vec<Diagnostic>,
+}
+
+impl CheckedProgram {
+    pub fn expr_type(&self, expr: &Expr) -> &Type {
+        self.expr_types.get(&expr.id).unwrap_or(&Type::Unit)
+    }
+}

@@ -1,0 +1,180 @@
+pub mod ast;
+pub mod backend;
+pub mod formula;
+pub mod interp;
+pub mod lexer;
+pub mod linear;
+pub mod parser;
+pub mod prover;
+pub mod smtlib;
+pub mod typecheck;
+pub mod vcgen;
+
+use std::time::Instant;
+
+use ast::{CheckedProgram, Diagnostic};
+use backend::{Backend, BuildArtifact, CodegenOptions, RustNativeBackend};
+use prover::{prove_vc, ProofOutcome, SolverMode};
+use vcgen::{generate_vcs, VerificationCondition};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FnStatus {
+    Verified,
+    Failed,
+    Trusted,
+    Unproved,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnReport {
+    pub name: String,
+    pub status: FnStatus,
+    pub proved: usize,
+    pub failed: usize,
+    pub unknown: usize,
+    pub axiom_deps: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FailedVc {
+    pub vc: VerificationCondition,
+    pub outcome: ProofOutcome,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerificationReport {
+    pub functions: Vec<FnReport>,
+    pub total_vcs: usize,
+    pub proved: usize,
+    pub failed: usize,
+    pub unknown: usize,
+    pub failures: Vec<FailedVc>,
+    pub warnings: Vec<Diagnostic>,
+    pub elapsed_ms: u128,
+}
+
+impl VerificationReport {
+    pub fn is_ok(&self) -> bool {
+        self.failed == 0 && self.unknown == 0
+    }
+}
+
+pub fn check_source(source: &str) -> Result<CheckedProgram, Vec<Diagnostic>> {
+    let program = parser::parse_source(source).map_err(|d| vec![d])?;
+    typecheck::typecheck(program)
+}
+
+pub fn verify_program(checked: &CheckedProgram, mode: SolverMode) -> VerificationReport {
+    let start = Instant::now();
+    let vcs = generate_vcs(checked);
+    let mut fn_reports: Vec<FnReport> = checked
+        .program
+        .functions
+        .iter()
+        .map(|f| {
+            let status = if f.attrs.trusted {
+                FnStatus::Trusted
+            } else if f.attrs.unproved {
+                FnStatus::Unproved
+            } else {
+                FnStatus::Verified
+            };
+            FnReport {
+                name: f.name.clone(),
+                status,
+                proved: 0,
+                failed: 0,
+                unknown: 0,
+                axiom_deps: checked.axiom_deps.get(&f.name).cloned().unwrap_or_default(),
+            }
+        })
+        .collect();
+
+    let mut proved = 0usize;
+    let mut failed = 0usize;
+    let mut unknown = 0usize;
+    let mut failures = Vec::new();
+
+    for vc in vcs {
+        let outcome = prove_vc(&vc, mode);
+        let fr = fn_reports.iter_mut().find(|r| r.name == vc.function);
+        match &outcome {
+            ProofOutcome::Proved => {
+                proved += 1;
+                if let Some(r) = fr {
+                    r.proved += 1;
+                }
+            }
+            ProofOutcome::Refuted { .. } => {
+                failed += 1;
+                if let Some(r) = fr {
+                    r.failed += 1;
+                    r.status = FnStatus::Failed;
+                }
+                failures.push(FailedVc { vc, outcome });
+            }
+            ProofOutcome::Unknown { .. } => {
+                unknown += 1;
+                if let Some(r) = fr {
+                    r.unknown += 1;
+                    r.status = FnStatus::Failed;
+                }
+                failures.push(FailedVc { vc, outcome });
+            }
+        }
+    }
+
+    VerificationReport {
+        functions: fn_reports,
+        total_vcs: proved + failed + unknown,
+        proved,
+        failed,
+        unknown,
+        failures,
+        warnings: checked.warnings.clone(),
+        elapsed_ms: start.elapsed().as_millis(),
+    }
+}
+
+pub fn emit_all_smtlib2(checked: &CheckedProgram) -> String {
+    let vcs = generate_vcs(checked);
+    let mut out = String::new();
+    for vc in &vcs {
+        out.push_str(&smtlib::vc_to_smtlib2(vc));
+        out.push('\n');
+    }
+    out
+}
+
+pub fn build_source(
+    source: &str,
+    mode: SolverMode,
+    opts: &CodegenOptions,
+) -> Result<(VerificationReport, BuildArtifact), String> {
+    let checked = check_source(source).map_err(|errs| {
+        errs.iter()
+            .map(|e| e.render("<source>", source))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let report = verify_program(&checked, mode);
+    if opts.verified && !report.is_ok() {
+        return Err(format!(
+            "verification failed: {} failed, {} unknown out of {} VCs",
+            report.failed, report.unknown, report.total_vcs
+        ));
+    }
+    let backend = RustNativeBackend;
+    let artifact = backend.build(&checked, opts)?;
+    Ok((report, artifact))
+}
+
+pub fn run_interpreted(source: &str) -> Result<Vec<String>, String> {
+    let checked = check_source(source).map_err(|errs| {
+        errs.iter()
+            .map(|e| e.render("<source>", source))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    interp::run_main(&checked)
+}

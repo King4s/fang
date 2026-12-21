@@ -1,0 +1,33 @@
+// Rattle-style verified slice accessor:
+// The bounds check is proved at compile time and eliminated from the native binary.
+#[total]
+pub fn at(buf: &[i64], index: usize) -> i64
+    requires { index < buf.len() }
+{
+    buf[index]
+}
+
+#[total]
+pub fn sum_up_to(n: i64) -> i64
+    requires { n >= 0 && n <= 1000 }
+    ensures { result >= 0 }
+{
+    let mut i: i64 = 0;
+    let mut acc: i64 = 0;
+    while i < n
+        invariant { 0 <= i && i <= n }
+        invariant { acc >= 0 && acc <= i * 1000 }
+        decreases { n - i }
+    {
+        acc = acc + i;
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() {
+    let data: [i64; 4] = [10, 20, 30, 40];
+    println(at(data, 0));
+    println(at(data, 3));
+    println(sum_up_to(10));
+}

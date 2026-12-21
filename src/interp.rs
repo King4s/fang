@@ -1,0 +1,298 @@
+use std::collections::HashMap;
+
+use crate::ast::{BinOp, Block, CheckedProgram, Expr, ExprKind, Stmt, Type, UnOp};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Int(i128),
+    Bool(bool),
+    Unit,
+    Array(Vec<Value>),
+    Struct(HashMap<String, Value>),
+}
+
+impl Value {
+    fn as_int(&self) -> Result<i128, String> {
+        match self {
+            Value::Int(n) => Ok(*n),
+            other => Err(format!("expected integer, got {:?}", other)),
+        }
+    }
+    fn as_bool(&self) -> Result<bool, String> {
+        match self {
+            Value::Bool(b) => Ok(*b),
+            other => Err(format!("expected bool, got {:?}", other)),
+        }
+    }
+    fn display(&self) -> String {
+        match self {
+            Value::Int(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Unit => "()".into(),
+            Value::Array(elems) => {
+                let s: Vec<String> = elems.iter().map(|e| e.display()).collect();
+                format!("[{}]", s.join(", "))
+            }
+            Value::Struct(fields) => format!("{:?}", fields),
+        }
+    }
+}
+
+pub fn run_main(checked: &CheckedProgram) -> Result<Vec<String>, String> {
+    let mut interp = Interp {
+        checked,
+        output: Vec::new(),
+        line_buf: String::new(),
+        steps: 0,
+        max_steps: 2_000_000,
+    };
+    let mut env = HashMap::new();
+    let _ = interp.call_fn("main", &[], &mut env)?;
+    if !interp.line_buf.is_empty() {
+        let rest = std::mem::take(&mut interp.line_buf);
+        interp.output.push(rest);
+    }
+    Ok(interp.output)
+}
+
+struct Interp<'a> {
+    checked: &'a CheckedProgram,
+    output: Vec<String>,
+    line_buf: String,
+    steps: usize,
+    max_steps: usize,
+}
+
+enum Flow {
+    Next(Value),
+    Return(Value),
+}
+
+impl<'a> Interp<'a> {
+    fn tick(&mut self) -> Result<(), String> {
+        self.steps += 1;
+        if self.steps > self.max_steps {
+            return Err("interpreter step limit exceeded".into());
+        }
+        Ok(())
+    }
+
+    fn call_fn(&mut self, name: &str, args: &[Value], _caller_env: &mut HashMap<String, Value>) -> Result<Value, String> {
+        let f = self
+            .checked
+            .fn_map
+            .get(name)
+            .ok_or_else(|| format!("function '{}' not found", name))?
+            .clone();
+        let mut env = HashMap::new();
+        for (p, v) in f.params.iter().zip(args.iter()) {
+            env.insert(p.name.clone(), v.clone());
+        }
+        match self.eval_block(&f.body, &mut env)? {
+            Flow::Next(v) | Flow::Return(v) => Ok(v),
+        }
+    }
+
+    fn eval_block(&mut self, block: &Block, env: &mut HashMap<String, Value>) -> Result<Flow, String> {
+        for stmt in &block.stmts {
+            self.tick()?;
+            match stmt {
+                Stmt::Let { name, value, .. } => {
+                    let v = self.eval_expr(value, env)?;
+                    env.insert(name.clone(), v);
+                }
+                Stmt::Assign { name, value, .. } => {
+                    let v = self.eval_expr(value, env)?;
+                    env.insert(name.clone(), v);
+                }
+                Stmt::While { cond, body, .. } => {
+                    while self.eval_expr(cond, env)?.as_bool()? {
+                        self.tick()?;
+                        if let Flow::Return(v) = self.eval_block(body, env)? {
+                            return Ok(Flow::Return(v));
+                        }
+                    }
+                }
+                Stmt::Assert { expr, .. } => {
+                    if !self.eval_expr(expr, env)?.as_bool()? {
+                        return Err("runtime assertion failed".into());
+                    }
+                }
+                Stmt::Assume { .. } => {}
+                Stmt::Return { value, .. } => {
+                    let v = match value {
+                        Some(e) => self.eval_expr(e, env)?,
+                        None => Value::Unit,
+                    };
+                    return Ok(Flow::Return(v));
+                }
+                Stmt::Print { expr, newline, .. } => {
+                    let v = self.eval_expr(expr, env)?;
+                    self.line_buf.push_str(&v.display());
+                    if *newline {
+                        let line = std::mem::take(&mut self.line_buf);
+                        self.output.push(line);
+                    }
+                }
+                Stmt::Expr(e) => {
+                    let _ = self.eval_expr(e, env)?;
+                }
+            }
+        }
+        if let Some(tail) = &block.tail {
+            Ok(Flow::Next(self.eval_expr(tail, env)?))
+        } else {
+            Ok(Flow::Next(Value::Unit))
+        }
+    }
+
+    fn eval_expr(&mut self, expr: &Expr, env: &mut HashMap<String, Value>) -> Result<Value, String> {
+        self.tick()?;
+        let ty = self.checked.expr_type(expr);
+        match &expr.kind {
+            ExprKind::IntLit(n) => Ok(Value::Int(*n)),
+            ExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
+            ExprKind::Var(name) => env
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("unbound variable '{}'", name)),
+            ExprKind::Result => Err("'result' evaluated at runtime".into()),
+            ExprKind::Unary(op, inner) => {
+                let v = self.eval_expr(inner, env)?;
+                match op {
+                    UnOp::Neg => {
+                        let r = v.as_int()?.checked_neg().ok_or("integer overflow")?;
+                        check_bounds(r, ty)?;
+                        Ok(Value::Int(r))
+                    }
+                    UnOp::Not => Ok(Value::Bool(!v.as_bool()?)),
+                }
+            }
+            ExprKind::Binary(op, lhs, rhs) => {
+                let lv = self.eval_expr(lhs, env)?;
+                if matches!(op, BinOp::And) && !lv.as_bool()? {
+                    return Ok(Value::Bool(false));
+                }
+                if matches!(op, BinOp::Or) && lv.as_bool()? {
+                    return Ok(Value::Bool(true));
+                }
+                if matches!(op, BinOp::Implies) && !lv.as_bool()? {
+                    return Ok(Value::Bool(true));
+                }
+                let rv = self.eval_expr(rhs, env)?;
+                match op {
+                    BinOp::Add => {
+                        let r = lv.as_int()?.checked_add(rv.as_int()?).ok_or("integer overflow")?;
+                        check_bounds(r, ty)?;
+                        Ok(Value::Int(r))
+                    }
+                    BinOp::Sub => {
+                        let r = lv.as_int()?.checked_sub(rv.as_int()?).ok_or("integer overflow")?;
+                        check_bounds(r, ty)?;
+                        Ok(Value::Int(r))
+                    }
+                    BinOp::Mul => {
+                        let r = lv.as_int()?.checked_mul(rv.as_int()?).ok_or("integer overflow")?;
+                        check_bounds(r, ty)?;
+                        Ok(Value::Int(r))
+                    }
+                    BinOp::Div => {
+                        let d = rv.as_int()?;
+                        if d == 0 { return Err("division by zero".into()); }
+                        let r = lv.as_int()?.checked_div(d).ok_or("division overflow")?;
+                        check_bounds(r, ty)?;
+                        Ok(Value::Int(r))
+                    }
+                    BinOp::Mod => {
+                        let d = rv.as_int()?;
+                        if d == 0 { return Err("modulo by zero".into()); }
+                        let r = lv.as_int()?.checked_rem(d).ok_or("modulo overflow")?;
+                        check_bounds(r, ty)?;
+                        Ok(Value::Int(r))
+                    }
+                    BinOp::Eq => Ok(Value::Bool(lv == rv)),
+                    BinOp::Ne => Ok(Value::Bool(lv != rv)),
+                    BinOp::Lt => Ok(Value::Bool(lv.as_int()? < rv.as_int()?)),
+                    BinOp::Le => Ok(Value::Bool(lv.as_int()? <= rv.as_int()?)),
+                    BinOp::Gt => Ok(Value::Bool(lv.as_int()? > rv.as_int()?)),
+                    BinOp::Ge => Ok(Value::Bool(lv.as_int()? >= rv.as_int()?)),
+                    BinOp::And => Ok(Value::Bool(rv.as_bool()?)),
+                    BinOp::Or => Ok(Value::Bool(rv.as_bool()?)),
+                    BinOp::Implies => Ok(Value::Bool(rv.as_bool()?)),
+                }
+            }
+            ExprKind::If { cond, then_branch, else_branch } => {
+                if self.eval_expr(cond, env)?.as_bool()? {
+                    match self.eval_block(then_branch, env)? {
+                        Flow::Next(v) | Flow::Return(v) => Ok(v),
+                    }
+                } else if let Some(eb) = else_branch {
+                    match self.eval_block(eb, env)? {
+                        Flow::Next(v) | Flow::Return(v) => Ok(v),
+                    }
+                } else {
+                    Ok(Value::Unit)
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval_expr(a, env)?);
+                }
+                self.call_fn(callee, &vals, env)
+            }
+            ExprKind::Index { base, index } => {
+                let bv = self.eval_expr(base, env)?;
+                let idx = self.eval_expr(index, env)?.as_int()?;
+                match bv {
+                    Value::Array(elems) => {
+                        if idx < 0 || (idx as usize) >= elems.len() {
+                            return Err(format!("index {} out of bounds (len {})", idx, elems.len()));
+                        }
+                        Ok(elems[idx as usize].clone())
+                    }
+                    other => Err(format!("cannot index {:?}", other)),
+                }
+            }
+            ExprKind::Len(base) => match self.eval_expr(base, env)? {
+                Value::Array(elems) => Ok(Value::Int(elems.len() as i128)),
+                other => Err(format!(".len() on {:?}", other)),
+            },
+            ExprKind::ArrayLit(elems) => {
+                let mut vals = Vec::with_capacity(elems.len());
+                for e in elems {
+                    vals.push(self.eval_expr(e, env)?);
+                }
+                Ok(Value::Array(vals))
+            }
+            ExprKind::StructLit { fields, .. } => {
+                let mut map = HashMap::new();
+                for (k, e) in fields {
+                    map.insert(k.clone(), self.eval_expr(e, env)?);
+                }
+                Ok(Value::Struct(map))
+            }
+            ExprKind::FieldAccess { base, field } => match self.eval_expr(base, env)? {
+                Value::Struct(map) => map
+                    .get(field)
+                    .cloned()
+                    .ok_or_else(|| format!("missing field '{}'", field)),
+                other => Err(format!("field access on {:?}", other)),
+            },
+            ExprKind::Cast { expr: inner, ty: target } => {
+                let n = self.eval_expr(inner, env)?.as_int()?;
+                check_bounds(n, target)?;
+                Ok(Value::Int(n))
+            }
+        }
+    }
+}
+
+fn check_bounds(val: i128, ty: &Type) -> Result<(), String> {
+    if let Some((min, max)) = ty.int_bounds() {
+        if val < min || val > max {
+            return Err(format!("value {} overflows {}", val, ty));
+        }
+    }
+    Ok(())
+}
