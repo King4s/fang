@@ -68,12 +68,15 @@ impl<'a> RustEmitter<'a> {
                 }
             }
             ExprKind::If { cond, then_branch, else_branch } => {
-                let c = self.fmt_expr(cond);
                 let th = self.fmt_block_inline(then_branch);
                 if let Some(eb) = else_branch {
+                    let c = self.fmt_expr(cond);
                     let el = self.fmt_block_inline(eb);
                     format!("if {} {{ {} }} else {{ {} }}", c, th, el)
+                } else if matches!(cond.kind, ExprKind::BoolLit(true)) {
+                    format!("{{ {} }}", th)
                 } else {
+                    let c = self.fmt_expr(cond);
                     format!("if {} {{ {} }}", c, th)
                 }
             }
@@ -129,10 +132,10 @@ impl<'a> RustEmitter<'a> {
                     let arg_ty = self.checked.expr_type(a);
                     let param_ty = fn_def.and_then(|f| f.params.get(i)).map(|p| &p.ty);
                     match (param_ty, arg_ty) {
-                        (Some(Type::MutSlice(_)), Type::Array(_, _)) => {
+                        (Some(Type::MutSlice(_)), Type::Array(_, _) | Type::Vec(_)) => {
                             formatted.push(format!("&mut {}", s));
                         }
-                        (Some(Type::Slice(_)), Type::Array(_, _)) => {
+                        (Some(Type::Slice(_)), Type::Array(_, _) | Type::Vec(_)) => {
                             formatted.push(format!("&{}", s));
                         }
                         (Some(Type::Slice(_)), Type::MutSlice(_)) => {

@@ -94,6 +94,8 @@ impl TypeChecker {
                     } else {
                         tty
                     }
+                } else if matches!(cond.kind, ExprKind::BoolLit(true)) {
+                    tty
                 } else {
                     if tty != Type::Unit && !block_always_returns(then_branch) {
                         self.errors.push(Diagnostic::error(
@@ -652,15 +654,18 @@ impl TypeChecker {
         }
         for (p, a) in params.iter().zip(args.iter()) {
             let aty = self.check_expr(a, Some(&p.ty));
-            // Allow passing [T; N] or &mut [T] where &[T] is expected
+            // Allow passing [T; N], Vec<T>, or &mut [T] where &[T] is expected
             if matches!((&p.ty, &aty), (Type::Slice(pt), Type::Array(at, _)) if pt == at) {
+                continue;
+            }
+            if matches!((&p.ty, &aty), (Type::Slice(pt), Type::Vec(at)) if pt == at) {
                 continue;
             }
             if matches!((&p.ty, &aty), (Type::Slice(pt), Type::MutSlice(at)) if pt == at) {
                 continue;
             }
-            // Allow passing mut [T; N] variable where &mut [T] is expected
-            if matches!((&p.ty, &aty), (Type::MutSlice(pt), Type::Array(at, _)) if pt == at) {
+            // Allow passing mut [T; N] or mut Vec<T> variable where &mut [T] is expected
+            if matches!((&p.ty, &aty), (Type::MutSlice(pt), Type::Array(at, _) | Type::Vec(at)) if pt == at) {
                 if let ExprKind::Var(name) = &a.kind {
                     if let Some(b) = self.lookup(name) {
                         if !b.mutable {

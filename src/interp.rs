@@ -17,6 +17,7 @@ pub fn eval_call(
         steps: 0,
         max_steps: 200_000,
         pending_return: None,
+        ret_enum: None,
     };
     let mut env = HashMap::new();
     interp.call_fn(fn_name, &mut args, &[], &mut env)
@@ -30,6 +31,7 @@ pub fn run_main(checked: &CheckedProgram) -> Result<Vec<String>, String> {
         steps: 0,
         max_steps: 2_000_000,
         pending_return: None,
+        ret_enum: None,
     };
     let mut env = HashMap::new();
     let _ = interp.call_fn("main", &mut Vec::new(), &[], &mut env)?;
@@ -58,6 +60,7 @@ pub fn run_tests(checked: &CheckedProgram) -> Vec<(String, Result<(), String>)> 
             steps: 0,
             max_steps: 2_000_000,
             pending_return: None,
+            ret_enum: None,
         };
         let mut env = HashMap::new();
         let res = interp.call_fn(&name, &mut Vec::new(), &[], &mut env).map(|_| ());
@@ -73,6 +76,7 @@ struct Interp<'a> {
     steps: usize,
     max_steps: usize,
     pending_return: Option<Value>,
+    ret_enum: Option<String>,
 }
 
 enum Flow {
@@ -107,9 +111,15 @@ impl<'a> Interp<'a> {
             env.insert(p.name.clone(), v.clone());
         }
         let prev_ret = self.pending_return.take();
+        let prev_enum = self.ret_enum.take();
+        self.ret_enum = match &f.ret_type {
+            Type::Enum(en) => Some(en.clone()),
+            _ => None,
+        };
         let ret = match self.eval_block(&f.body, &mut env)? {
             Flow::Next(v) | Flow::Return(v) => v,
         };
+        self.ret_enum = prev_enum;
         self.pending_return = prev_ret;
         // Copy back mutated &mut slice arguments into caller environment
         for (p, aexpr) in f.params.iter().zip(arg_exprs.iter()) {
@@ -529,6 +539,19 @@ impl<'a> Interp<'a> {
                         payload: Some(p),
                         ..
                     } if variant == "Ok" || variant == "Some" => Ok(*p),
+                    Value::Enum {
+                        enum_name,
+                        variant,
+                        payload,
+                    } => {
+                        let out_enum = self.ret_enum.clone().unwrap_or(enum_name);
+                        self.pending_return = Some(Value::Enum {
+                            enum_name: out_enum,
+                            variant,
+                            payload,
+                        });
+                        Ok(Value::Unit)
+                    }
                     other => {
                         self.pending_return = Some(other);
                         Ok(Value::Unit)
