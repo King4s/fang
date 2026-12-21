@@ -97,7 +97,7 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
     let mut pos = 0;
     let mut line = 1usize;
     let mut col = 1usize;
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity((source.len() / 4).max(16));
 
     let peek = |p: usize| chars.get(p).copied();
     let mk_span = |l: usize, c: usize, len: usize| Span::with_file(file_id, l, c, len);

@@ -23,6 +23,7 @@ mod parser_expr;
 pub mod prover;
 pub mod quant;
 pub mod repair;
+mod repair_syn;
 pub mod smtlib;
 pub mod stdlib;
 pub mod typecheck;
@@ -130,7 +131,7 @@ pub fn verify_program(checked: &CheckedProgram, mode: SolverMode) -> Verificatio
     let mut failures = Vec::new();
 
     // Prove VCs in parallel across CPU cores for larger modules (zero external deps).
-    let outcomes: Vec<(VerificationCondition, ProofOutcome)> = if vcs.len() >= 16 {
+    let outcomes: Vec<(VerificationCondition, ProofOutcome)> = if vcs.len() >= 64 {
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1)

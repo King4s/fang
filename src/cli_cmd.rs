@@ -403,7 +403,7 @@ Use `fang` to write, formally verify, test, explain, and export safe `.fg` code 
 - `fang lsp` — headless stdio Language Server.\n\
 - `fang mcp` — built-in stdio MCP server (12 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`).\n\n\
 ## Embedded Stdlib\n\
-`std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`\n\n\
+`std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`\n\n\
 ## MCP Config (Claude Code / Gemini / Antigravity / Codex / Cursor / Windsurf / custom)\n\
 ```json\n{\n  \"mcpServers\": {\n    \"fang\": {\n      \"command\": \"fang\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n```\n";
     let mcp_json = "{\n  \"mcpServers\": {\n    \"fang\": {\n      \"command\": \"fang\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";
@@ -431,7 +431,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang mcp` (12 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`)\n\n\
 ## Language & Verification Features\n\n\
 - Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)\n\
-- Embedded stdlib: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`\n\
+- Embedded stdlib (10 modules): `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`\n\
 - Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)\n\
 - Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift bounds, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection\n";
     for (p, content) in [

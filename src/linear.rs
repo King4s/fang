@@ -18,7 +18,7 @@ struct LinearIneq {
 impl LinearIneq {
     fn normalize(mut self) -> Option<Self> {
         self.coeffs.retain(|_, c| *c != 0);
-        if self.coeffs.is_empty() {
+        if self.coeffs.is_empty() || self.coeffs.values().any(|&v| v == 1 || v == -1) {
             return Some(self);
         }
         let g = self
@@ -213,7 +213,7 @@ fn eval_interval(
 
 pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
     let mut bool_pos: HashMap<String, bool> = HashMap::new();
-    let mut ineqs: Vec<LinearIneq> = Vec::new();
+    let mut ineqs: Vec<LinearIneq> = Vec::with_capacity(lits.len());
     let mut approx = initial_approx;
     let mut nonlin_ops: Vec<NonlinOp> = Vec::new();
 
@@ -281,34 +281,35 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
         }
     }
 
-    // Minimal congruence closure for array reads: if `i == j` is asserted in `lits`,
-    // then `arr[i] == arr[j]` for any reads of the same array `arr` appearing in `lits`.
+    // Minimal congruence closure for array reads (only scan reads if var==var exists).
     let mut eq_pairs: Vec<(String, String)> = Vec::new();
-    let mut reads: Vec<(String, String)> = Vec::new(); // (arr_key, idx_key)
     for lit in lits {
-        if let Formula::Eq(a, b) = lit {
-            if let (Term::Var(va), Term::Var(vb)) = (a, b) {
-                eq_pairs.push((va.clone(), vb.clone()));
-            }
+        if let Formula::Eq(Term::Var(va), Term::Var(vb)) = lit {
+            eq_pairs.push((va.clone(), vb.clone()));
         }
-        collect_select_reads(lit, &mut reads);
     }
-    if !eq_pairs.is_empty() && reads.len() > 1 {
-        for (a1, i1) in &reads {
-            for (a2, i2) in &reads {
-                if a1 == a2 && i1 != i2 {
-                    let same = eq_pairs
-                        .iter()
-                        .any(|(x, y)| (x == i1 && y == i2) || (x == i2 && y == i1));
-                    if same {
-                        let t1 = Term::Var(format!("{}[{}]", a1, i1));
-                        let t2 = Term::Var(format!("{}[{}]", a2, i2));
-                        if let (Some(q1), Some(q2)) = (
-                            make_ineq(&t1, &t2, 0, &mut approx, &mut nonlin_ops),
-                            make_ineq(&t2, &t1, 0, &mut approx, &mut nonlin_ops),
-                        ) {
-                            ineqs.push(q1);
-                            ineqs.push(q2);
+    if !eq_pairs.is_empty() {
+        let mut reads: Vec<(String, String)> = Vec::new();
+        for lit in lits {
+            collect_select_reads(lit, &mut reads);
+        }
+        if reads.len() > 1 {
+            for (a1, i1) in &reads {
+                for (a2, i2) in &reads {
+                    if a1 == a2 && i1 != i2 {
+                        let same = eq_pairs
+                            .iter()
+                            .any(|(x, y)| (x == i1 && y == i2) || (x == i2 && y == i1));
+                        if same {
+                            let t1 = Term::Var(format!("{}[{}]", a1, i1));
+                            let t2 = Term::Var(format!("{}[{}]", a2, i2));
+                            if let (Some(q1), Some(q2)) = (
+                                make_ineq(&t1, &t2, 0, &mut approx, &mut nonlin_ops),
+                                make_ineq(&t2, &t1, 0, &mut approx, &mut nonlin_ops),
+                            ) {
+                                ineqs.push(q1);
+                                ineqs.push(q2);
+                            }
                         }
                     }
                 }
@@ -348,9 +349,29 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
         for op in nonlin_ops {
             match op {
                 NonlinOp::Mul(prod_key, a_term, b_term) => {
+                    let is_square = a_term == b_term;
                     let (la, ha) = eval_interval(&a_term, &bounds);
                     let (lb, hb) = eval_interval(&b_term, &bounds);
-                    if let (Some(la), Some(ha), Some(lb), Some(hb)) = (la, ha, lb, hb) {
+                    if is_square {
+                        if let (Some(la), Some(ha)) = (la, ha) {
+                            if let (Some(s1), Some(s2)) = (la.checked_mul(la), ha.checked_mul(ha)) {
+                                let max_p = s1.max(s2);
+                                let min_p = if la <= 0 && ha >= 0 { 0 } else { s1.min(s2) };
+                                let mut lo_c = BTreeMap::new();
+                                lo_c.insert(prod_key.clone(), -1);
+                                if let Some(neg_min) = min_p.checked_neg() {
+                                    ineqs.push(LinearIneq { coeffs: lo_c, rhs: neg_min });
+                                }
+                                let mut hi_c = BTreeMap::new();
+                                hi_c.insert(prod_key, 1);
+                                ineqs.push(LinearIneq { coeffs: hi_c, rhs: max_p });
+                                continue;
+                            }
+                        }
+                        let mut lo_c = BTreeMap::new();
+                        lo_c.insert(prod_key, -1);
+                        ineqs.push(LinearIneq { coeffs: lo_c, rhs: 0 });
+                    } else if let (Some(la), Some(ha), Some(lb), Some(hb)) = (la, ha, lb, hb) {
                         if let (Some(c1), Some(c2), Some(c3), Some(c4)) = (
                             la.checked_mul(lb),
                             la.checked_mul(hb),
@@ -450,6 +471,54 @@ pub fn solve_conjunction(lits: &[Formula], initial_approx: bool) -> BranchRes {
                 return BranchRes::Unsat;
             }
         }
+    }
+
+    // Unary-only fast-path: skip Fourier-Motzkin when every constraint has <= 1 variable.
+    if ineqs.iter().all(|i| i.coeffs.len() <= 1) {
+        let mut final_bounds = bounds.clone();
+        for ineq in &ineqs {
+            if ineq.is_false() {
+                return BranchRes::Unsat;
+            }
+            if let Some((var, &c)) = ineq.coeffs.iter().next() {
+                let entry = final_bounds.entry(var.clone()).or_insert((None, None));
+                if c > 0 {
+                    let hi = ineq.rhs.div_euclid(c);
+                    entry.1 = Some(entry.1.map_or(hi, |prev| prev.min(hi)));
+                } else {
+                    let d = -c;
+                    let n = -ineq.rhs;
+                    let lo = (n + d - 1).div_euclid(d);
+                    entry.0 = Some(entry.0.map_or(lo, |prev| prev.max(lo)));
+                }
+                if let (Some(l), Some(h)) = *entry {
+                    if l > h {
+                        return BranchRes::Unsat;
+                    }
+                }
+            }
+        }
+        if approx {
+            return BranchRes::Unknown("contains non-linear or uninterpreted terms".into());
+        }
+        let mut ce: Vec<(String, String)> = final_bounds
+            .into_iter()
+            .filter(|(k, _)| !k.starts_with("__smt_") && !k.starts_with("__"))
+            .map(|(k, (lo, hi))| {
+                let v = match (lo, hi) {
+                    (Some(l), _) => l,
+                    (None, Some(h)) => h.min(0),
+                    (None, None) => 0,
+                };
+                (k, v.to_string())
+            })
+            .collect();
+        for (k, v) in bool_pos {
+            if !k.starts_with("__smt_") && !k.starts_with("__") {
+                ce.push((k, v.to_string()));
+            }
+        }
+        return BranchRes::Sat(ce);
     }
 
     // Run Fourier-Motzkin variable elimination

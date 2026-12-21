@@ -99,7 +99,7 @@ pub fn caller(d: i64) -> i64 { helper(d) }
 #[test]
 fn all_8_stdlib_modules_verify_cleanly() {
     let mods = stdlib::list_modules();
-    assert_eq!(mods.len(), 8, "expected 8 embedded stdlib modules, got {:?}", mods);
+    assert_eq!(mods.len(), 10, "expected 10 embedded stdlib modules, got {:?}", mods);
     for name in mods {
         let src = stdlib::lookup(name).unwrap_or_else(|| panic!("missing stdlib {}", name));
         let checked =
@@ -263,4 +263,52 @@ fn eval_scorecard_is_deterministic_and_diffs_cleanly() {
     let text = String::from_utf8_lossy(&cmp.stdout);
     assert!(text.contains("vs."), "expected comparison header, got:\n{}", text);
     let _ = std::fs::remove_file(&tmp_hist);
+}
+
+#[test]
+fn short_circuit_and_square_nonneg_prove() {
+    let src = r#"
+pub fn has_match(buf: &[i64], i: usize, target: i64) -> bool {
+    i < buf.len() && buf[i] == target
+}
+pub fn div_guard(a: i64, b: i64) -> bool
+    requires { a > -9223372036854775807 }
+{
+    b != 0 && b != -1 && (a / b) > 0
+}
+pub fn or_guard(b: i64, a: i64) -> bool
+    requires { a > -9223372036854775807 }
+{
+    b == 0 || b == -1 || (a / b) >= 0
+}
+pub fn pow2(x: u64) -> bool {
+    x > 0 && (x & (x - 1)) == 0
+}
+pub fn sq_nonneg(x: i64) -> i64
+    requires { x >= -1000 && x <= 1000 }
+    ensures { result >= 0 }
+{
+    x * x
+}
+"#;
+    let checked = check_source(src).unwrap();
+    let rep = verify_program(&checked, SolverMode::Builtin);
+    assert!(rep.is_ok(), "failures: {:?}", rep.failures);
+}
+
+#[test]
+fn repair_v3_fixes_offset_expr_divisor_and_missing_decreases() {
+    let cases = [
+        "pub fn f(buf: &[i64], i: usize) -> i64 { buf[i + 1] }",
+        "pub fn f(a: i64, b: i64) -> i64 { a / (b + 1) }",
+        "#[total]\npub fn f(n: i64) -> i64 requires { n >= 0 } { let mut i: i64 = 0; while i < n invariant { i >= 0 && i <= n } { i = i + 1; } i }",
+    ];
+    for src in cases {
+        let res = repair_source(src, SolverMode::Builtin);
+        assert!(
+            res.repaired,
+            "repair v3 failed:\nsrc:\n{}\npatched:\n{}\ndiags:{:?}",
+            src, res.patched_source, res.diagnostics
+        );
+    }
 }

@@ -9,6 +9,8 @@ pub fn lookup(path: &str) -> Option<&'static str> {
         "std/bits.fg" => Some(STD_BITS),
         "std/search.fg" => Some(STD_SEARCH),
         "std/stats.fg" => Some(STD_STATS),
+        "std/ring.fg" => Some(STD_RING),
+        "std/finance.fg" => Some(STD_FINANCE),
         _ => None,
     }
 }
@@ -23,6 +25,8 @@ pub fn list_modules() -> &'static [&'static str] {
         "std/bits.fg",
         "std/search.fg",
         "std/stats.fg",
+        "std/ring.fg",
+        "std/finance.fg",
     ]
 }
 
@@ -184,10 +188,7 @@ pub fn clear_bit_u64(x: u64, bit: u64) -> u64
 
 #[total]
 pub fn is_power_of_two_u64(x: u64) -> bool {
-    if x == 0 {
-        return false;
-    }
-    (x & (x - 1)) == 0
+    x > 0 && (x & (x - 1)) == 0
 }
 "#;
 
@@ -302,5 +303,71 @@ pub fn slice_clamp_all(buf: &mut [i64], lo: i64, hi: i64)
             buf[i] = hi;
         }
     }
+}
+"#;
+
+const STD_RING: &str = r#"// Verified ring-buffer helpers (Fang std/ring.fg)
+#[total]
+pub fn ring_next(idx: usize, cap: usize) -> usize
+    requires { cap > 0 && idx < cap }
+    ensures { result < cap }
+{
+    if idx + 1 == cap { 0 } else { idx + 1 }
+}
+
+#[total]
+pub fn ring_prev(idx: usize, cap: usize) -> usize
+    requires { cap > 0 && idx < cap }
+    ensures { result < cap }
+{
+    if idx == 0 { cap - 1 } else { idx - 1 }
+}
+
+#[total]
+pub fn ring_at_16(buf: &[i64], i: usize) -> i64
+    requires { buf.len() == 16 }
+{
+    buf[i % 16]
+}
+
+#[total]
+pub fn ring_distance(head: usize, tail: usize, cap: usize) -> usize
+    requires { cap > 0 && head < cap && tail < cap }
+    ensures { result < cap }
+{
+    if head >= tail { head - tail } else { (cap - tail) + head }
+}
+"#;
+
+const STD_FINANCE: &str = r#"// Verified integer cents / basis-points finance helpers (Fang std/finance.fg)
+#[total]
+pub fn add_cents_i64(a: i64, b: i64) -> i64
+    requires { a >= -1000000000000 && a <= 1000000000000 && b >= -1000000000000 && b <= 1000000000000 }
+{
+    a + b
+}
+
+#[total]
+pub fn apply_bps_i64(amount: i64, bps: i64) -> i64
+    requires { amount >= 0 && amount <= 1000000000 && bps >= 0 && bps <= 10000 }
+    ensures { result >= 0 }
+{
+    (amount * bps) / 10000
+}
+
+#[total]
+pub fn split_quota_i64(total: i64, parts: i64) -> i64
+    requires { total >= 0 && parts > 0 }
+    ensures { result >= 0 }
+{
+    total / parts
+}
+
+#[total]
+pub fn split_remainder_i64(total: i64, parts: i64) -> i64
+    requires { total >= 0 && parts > 0 }
+    ensures { result >= 0 }
+{
+    total % parts
 }
 "#;

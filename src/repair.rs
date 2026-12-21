@@ -1,11 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    BinOp, Block, CheckedProgram, Diagnostic, Expr, ExprKind, Function, Span, Stmt, Type, UnOp,
+    BinOp, CheckedProgram, Diagnostic, Expr, ExprKind, Function, Type, UnOp,
 };
 use crate::formula::{VcKind, VerificationCondition};
 use crate::json::{diags_to_json, JsonValue};
 use crate::prover::SolverMode;
+use crate::repair_syn::{
+    find_expr_by_span_in_block, find_fn_body_brace_offset, formula_to_fang_expr, isqrt_u128,
+    repair_missing_decreases,
+};
 use crate::{check_source, verify_program};
 
 #[derive(Debug, Clone)]
@@ -28,33 +32,40 @@ pub struct RepairResult {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Automatically synthesize minimal `requires { ... }` preconditions for failing VCs
-/// (iteratively up to 3 rounds), splice them into source code, and re-verify cleanly.
+/// Automatically synthesize minimal `requires { ... }` preconditions and missing loop
+/// `decreases { ... }` measures (iteratively up to 3 rounds), splice them in, and re-verify.
 pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
-    let initial_checked = match check_source(source) {
+    let mut cur_src = source.to_string();
+    let mut all_patches: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    let initial_checked = match check_source(&cur_src) {
         Ok(c) => c,
         Err(diags) => {
-            return RepairResult {
-                repaired: false,
-                already_verified: false,
-                patched_source: source.to_string(),
-                patches: Vec::new(),
-                before_failed: 0,
-                before_unknown: 0,
-                after_proved: 0,
-                after_failed: 0,
-                after_unknown: 0,
-                diagnostics: diags,
-            };
+            if !diags.is_empty() && diags.iter().all(|d| d.code == "E0210") {
+                if let Some((patched, dec_patches)) = repair_missing_decreases(&cur_src) {
+                    cur_src = patched;
+                    for (fname, clause) in dec_patches {
+                        all_patches.entry(fname).or_default().insert(clause);
+                    }
+                    match check_source(&cur_src) {
+                        Ok(c) => c,
+                        Err(d2) => return fail_diags(cur_src, d2, all_patches),
+                    }
+                } else {
+                    return fail_diags(cur_src, diags, all_patches);
+                }
+            } else {
+                return fail_diags(cur_src, diags, all_patches);
+            }
         }
     };
 
     let initial_report = verify_program(&initial_checked, solver);
-    if initial_report.is_ok() {
+    if initial_report.is_ok() && all_patches.is_empty() {
         return RepairResult {
             repaired: true,
             already_verified: true,
-            patched_source: source.to_string(),
+            patched_source: cur_src,
             patches: Vec::new(),
             before_failed: 0,
             before_unknown: 0,
@@ -65,10 +76,8 @@ pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
         };
     }
 
-    let mut cur_src = source.to_string();
     let mut cur_checked = initial_checked;
     let mut cur_report = initial_report.clone();
-    let mut all_patches: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for _round in 0..3 {
         if cur_report.is_ok() {
@@ -110,8 +119,7 @@ pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
                 continue;
             };
             let list: Vec<String> = clauses.iter().cloned().collect();
-            let snippet = format!("requires {{ {} }}\n", list.join(" && "));
-            edits.push((insert_at, snippet));
+            edits.push((insert_at, format!("requires {{ {} }}\n", list.join(" && "))));
             let acc = all_patches.entry(fname.clone()).or_default();
             for c in list {
                 acc.insert(c);
@@ -131,13 +139,7 @@ pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
                 cur_checked = c;
             }
             Err(diags) => {
-                let patches = all_patches
-                    .into_iter()
-                    .map(|(function, s)| RepairPatch {
-                        function,
-                        added_requires: s.into_iter().collect(),
-                    })
-                    .collect();
+                let patches = collect_patches(all_patches);
                 return RepairResult {
                     repaired: false,
                     already_verified: false,
@@ -154,24 +156,45 @@ pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
         }
     }
 
-    let patches = all_patches
-        .into_iter()
-        .map(|(function, s)| RepairPatch {
-            function,
-            added_requires: s.into_iter().collect(),
-        })
-        .collect();
     RepairResult {
         repaired: cur_report.is_ok(),
         already_verified: false,
         patched_source: cur_src,
-        patches,
+        patches: collect_patches(all_patches),
         before_failed: initial_report.failed,
         before_unknown: initial_report.unknown,
         after_proved: cur_report.proved,
         after_failed: cur_report.failed,
         after_unknown: cur_report.unknown,
         diagnostics: Vec::new(),
+    }
+}
+
+fn collect_patches(map: BTreeMap<String, BTreeSet<String>>) -> Vec<RepairPatch> {
+    map.into_iter()
+        .map(|(function, s)| RepairPatch {
+            function,
+            added_requires: s.into_iter().collect(),
+        })
+        .collect()
+}
+
+fn fail_diags(
+    patched_source: String,
+    diagnostics: Vec<Diagnostic>,
+    all_patches: BTreeMap<String, BTreeSet<String>>,
+) -> RepairResult {
+    RepairResult {
+        repaired: false,
+        already_verified: false,
+        patched_source,
+        patches: collect_patches(all_patches),
+        before_failed: 0,
+        before_unknown: 0,
+        after_proved: 0,
+        after_failed: 0,
+        after_unknown: 0,
+        diagnostics,
     }
 }
 
@@ -251,6 +274,8 @@ fn synthesize_for_vc(
                             }
                         }
                     }
+                } else if let Some(s) = formula_to_fang_expr(&vc.goal, params) {
+                    out.push(s);
                 }
             }
         }
@@ -270,7 +295,11 @@ fn synthesize_for_vc(
                             ExprKind::IntLit(k) if *k >= 0 => {
                                 out.push(format!("{}.len() > {}", arr, k));
                             }
-                            _ => {}
+                            _ => {
+                                if let Some(s) = formula_to_fang_expr(&vc.goal, params) {
+                                    out.push(s);
+                                }
+                            }
                         }
                     }
                 }
@@ -297,6 +326,26 @@ fn synthesize_for_vc(
                             if ty.is_signed() {
                                 out.push(format!("{} > {}", v, lo + 1));
                             }
+                        }
+                    }
+                }
+            }
+            ExprKind::Binary(BinOp::Div | BinOp::Mod, lhs, rhs)
+                if vc.description.contains("/-1") =>
+            {
+                if let ExprKind::Var(a) = &lhs.kind {
+                    if let Some(lty) = params.get(a.as_str()) {
+                        if let Some((lo, _)) = lty.int_bounds() {
+                            if lty.is_signed() {
+                                out.push(format!("{} > {}", a, lo + 1));
+                            }
+                        }
+                    }
+                }
+                if let ExprKind::Var(b) = &rhs.kind {
+                    if let Some(rty) = params.get(b.as_str()) {
+                        if rty.is_signed() {
+                            out.push(format!("{} != -1", b));
                         }
                     }
                 }
@@ -441,210 +490,6 @@ fn push_pair_overflow_guard(
             }
         }
         _ => {}
-    }
-}
-
-fn isqrt_u128(n: u128) -> u128 {
-    if n < 2 {
-        return n;
-    }
-    let mut x = 1u128 << ((128 - n.leading_zeros()).div_ceil(2));
-    loop {
-        let next = (x + n / x) / 2;
-        if next >= x {
-            return x;
-        }
-        x = next;
-    }
-}
-
-fn formula_to_fang_expr(
-    f: &crate::formula::Formula,
-    params: &BTreeMap<&str, &Type>,
-) -> Option<String> {
-    use crate::formula::{Formula, Term};
-    let term_s = |t: &Term| -> Option<String> { term_to_fang_expr(t, params) };
-    match f {
-        Formula::Bool(b) => Some(b.to_string()),
-        Formula::Atom(a) if params.contains_key(a.as_str()) => Some(a.clone()),
-        Formula::Eq(a, b) => Some(format!("{} == {}", term_s(a)?, term_s(b)?)),
-        Formula::Ne(a, b) => Some(format!("{} != {}", term_s(a)?, term_s(b)?)),
-        Formula::Lt(a, b) => Some(format!("{} < {}", term_s(a)?, term_s(b)?)),
-        Formula::Le(a, b) => Some(format!("{} <= {}", term_s(a)?, term_s(b)?)),
-        Formula::Gt(a, b) => Some(format!("{} > {}", term_s(a)?, term_s(b)?)),
-        Formula::Ge(a, b) => Some(format!("{} >= {}", term_s(a)?, term_s(b)?)),
-        Formula::Not(a) => Some(format!("!({})", formula_to_fang_expr(a, params)?)),
-        Formula::And(vs) => {
-            let parts: Option<Vec<String>> =
-                vs.iter().map(|v| formula_to_fang_expr(v, params)).collect();
-            Some(parts?.join(" && "))
-        }
-        Formula::Or(vs) => {
-            let parts: Option<Vec<String>> =
-                vs.iter().map(|v| formula_to_fang_expr(v, params)).collect();
-            Some(format!("({})", parts?.join(" || ")))
-        }
-        _ => None,
-    }
-}
-
-fn term_to_fang_expr(
-    t: &crate::formula::Term,
-    params: &BTreeMap<&str, &Type>,
-) -> Option<String> {
-    use crate::formula::Term;
-    match t {
-        Term::Int(n) => Some(n.to_string()),
-        Term::Neg(inner) => match inner.as_ref() {
-            Term::Int(n) => Some(format!("-{}", n)),
-            other => Some(format!("(-{})", term_to_fang_expr(other, params)?)),
-        },
-        Term::Var(v) if params.contains_key(v.as_str()) => Some(v.clone()),
-        Term::Len(inner) => Some(format!("{}.len()", term_to_fang_expr(inner, params)?)),
-        Term::Add(a, b) => Some(format!(
-            "({} + {})",
-            term_to_fang_expr(a, params)?,
-            term_to_fang_expr(b, params)?
-        )),
-        Term::Sub(a, b) => Some(format!(
-            "({} - {})",
-            term_to_fang_expr(a, params)?,
-            term_to_fang_expr(b, params)?
-        )),
-        _ => None,
-    }
-}
-
-fn find_fn_body_brace_offset(source: &str, span: Span) -> Option<usize> {
-    let start = line_col_to_byte(source, span.line, span.col)?;
-    let bytes = source.as_bytes();
-    let mut i = start;
-    let mut paren_depth = 0usize;
-    let mut brace_depth = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'(' => paren_depth += 1,
-            b')' => paren_depth = paren_depth.saturating_sub(1),
-            b'{' if paren_depth == 0 => {
-                // Skip contract blocks: `requires { ... }`, `ensures { ... }`, `invariant { ... }`.
-                let before = source[..i].trim_end();
-                let is_contract = before.ends_with("requires")
-                    || before.ends_with("ensures")
-                    || before.ends_with("decreases");
-                if is_contract {
-                    brace_depth += 1;
-                    i += 1;
-                    while i < bytes.len() && brace_depth > 0 {
-                        match bytes[i] {
-                            b'{' => brace_depth += 1,
-                            b'}' => brace_depth -= 1,
-                            _ => {}
-                        }
-                        i += 1;
-                    }
-                    continue;
-                }
-                return Some(i);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-fn line_col_to_byte(source: &str, line: usize, col: usize) -> Option<usize> {
-    if line == 1 {
-        return Some(col.saturating_sub(1).min(source.len()));
-    }
-    let mut cur_line = 1usize;
-    for (idx, b) in source.bytes().enumerate() {
-        if b == b'\n' {
-            cur_line += 1;
-            if cur_line == line {
-                return Some((idx + 1 + col.saturating_sub(1)).min(source.len()));
-            }
-        }
-    }
-    None
-}
-
-fn find_expr_by_span_in_block<'a, F: Fn(&Expr) -> bool>(
-    block: &'a Block,
-    target: Span,
-    pred: &F,
-) -> Option<&'a Expr> {
-    for stmt in &block.stmts {
-        let found = match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::Assign { value, .. }
-            | Stmt::IndexAssign { value, .. }
-            | Stmt::FieldAssign { value, .. }
-            | Stmt::Return { value: Some(value), .. } => find_expr_by_span(value, target, pred),
-            Stmt::Print { expr, .. }
-            | Stmt::Assert { expr, .. }
-            | Stmt::Assume { expr, .. }
-            | Stmt::Expr(expr) => find_expr_by_span(expr, target, pred),
-            Stmt::For { start, end, body, .. } => find_expr_by_span(start, target, pred)
-                .or_else(|| find_expr_by_span(end, target, pred))
-                .or_else(|| find_expr_by_span_in_block(body, target, pred)),
-            Stmt::While { cond, body, .. } => find_expr_by_span(cond, target, pred)
-                .or_else(|| find_expr_by_span_in_block(body, target, pred)),
-            Stmt::Return { value: None, .. } => None,
-        };
-        if found.is_some() {
-            return found;
-        }
-    }
-    block
-        .tail
-        .as_ref()
-        .and_then(|e| find_expr_by_span(e, target, pred))
-}
-
-fn find_expr_by_span<'a, F: Fn(&Expr) -> bool>(
-    expr: &'a Expr,
-    target: Span,
-    pred: &F,
-) -> Option<&'a Expr> {
-    if expr.span.file_id == target.file_id
-        && expr.span.line == target.line
-        && expr.span.col == target.col
-        && pred(expr)
-    {
-        return Some(expr);
-    }
-    match &expr.kind {
-        ExprKind::Binary(_, a, b) => {
-            find_expr_by_span(a, target, pred).or_else(|| find_expr_by_span(b, target, pred))
-        }
-        ExprKind::Unary(_, a)
-        | ExprKind::Len(a)
-        | ExprKind::Try(a)
-        | ExprKind::Cast { expr: a, .. }
-        | ExprKind::FieldAccess { base: a, .. } => find_expr_by_span(a, target, pred),
-        ExprKind::Index { base, index } => {
-            find_expr_by_span(base, target, pred).or_else(|| find_expr_by_span(index, target, pred))
-        }
-        ExprKind::If { cond, then_branch, else_branch } => find_expr_by_span(cond, target, pred)
-            .or_else(|| find_expr_by_span_in_block(then_branch, target, pred))
-            .or_else(|| {
-                else_branch
-                    .as_ref()
-                    .and_then(|b| find_expr_by_span_in_block(b, target, pred))
-            }),
-        ExprKind::Match { scrutinee, arms } => find_expr_by_span(scrutinee, target, pred)
-            .or_else(|| arms.iter().find_map(|a| find_expr_by_span(&a.body, target, pred))),
-        ExprKind::Call { args, .. } | ExprKind::ArrayLit(args) => {
-            args.iter().find_map(|a| find_expr_by_span(a, target, pred))
-        }
-        ExprKind::MethodCall { receiver, args, .. } => find_expr_by_span(receiver, target, pred)
-            .or_else(|| args.iter().find_map(|a| find_expr_by_span(a, target, pred))),
-        ExprKind::StructLit { fields, .. } => {
-            fields.iter().find_map(|(_, e)| find_expr_by_span(e, target, pred))
-        }
-        ExprKind::EnumLit { payload: Some(p), .. } => find_expr_by_span(p, target, pred),
-        _ => None,
     }
 }
 

@@ -55,29 +55,39 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
     let mut raw_conjuncts = vc.premises.clone();
     raw_conjuncts.push(Formula::not(vc.goal.clone()));
 
-    // 1. Skolemize negative `forall`s and extract positive `forall`s BEFORE lifting
-    //    so `Store`/`Select`/`Ite` rewrites see Skolem constants directly.
+    // 1. Fast-skip Skolemization and lifting when the VC contains no `Forall`, `Ite`, `Div`,
+    //    `Mod`, `Store`, `Select`, `Tag`, or `Payload` terms (vast majority of VCs).
+    let has_forall = raw_conjuncts.iter().any(formula_has_forall);
     let mut sk_counter = 0usize;
     let mut skolem_vars = Vec::new();
     let mut pos_foralls = Vec::new();
-    let skolemized_raw = extract_and_skolemize(
-        Formula::And(raw_conjuncts),
-        false,
-        &mut sk_counter,
-        &mut skolem_vars,
-        &mut pos_foralls,
-    );
+    let skolemized_raw = if has_forall {
+        extract_and_skolemize(
+            Formula::And(raw_conjuncts),
+            false,
+            &mut sk_counter,
+            &mut skolem_vars,
+            &mut pos_foralls,
+        )
+    } else {
+        Formula::And(raw_conjuncts)
+    };
 
-    let mut ctx = LiftCtx::default();
-    let mut base_lifted = vec![ctx.lift_formula(&skolemized_raw)];
-    base_lifted.extend(ctx.extra);
+    let (base_lifted, has_approx_lift) = if formula_needs_lift(&skolemized_raw) {
+        let mut ctx = LiftCtx::default();
+        let mut lifted = vec![ctx.lift_formula(&skolemized_raw)];
+        lifted.extend(ctx.extra);
+        (lifted, ctx.has_approx)
+    } else {
+        (vec![skolemized_raw.clone()], false)
+    };
     let base_nnf = simplify(to_nnf(Formula::And(base_lifted.clone()), false));
 
     // 2. Fast path: try proving without instantiating any positive `forall` axioms.
     let mut fast_solver = DpllSolver {
         branches: 0,
         max_branches: 4096,
-        has_approx: ctx.has_approx || !pos_foralls.is_empty(),
+        has_approx: has_approx_lift || !pos_foralls.is_empty(),
     };
     let fast_res = fast_solver.check(base_nnf);
     if matches!(fast_res, BranchRes::Unsat) || pos_foralls.is_empty() {
@@ -93,7 +103,7 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
     // 3. Targeted quantifier instantiation: try Skolem constants first (avoids branch explosion).
     let try_with_terms = |cands: &[Term]| -> BranchRes {
         let mut all = base_lifted.clone();
-        let mut has_approx = ctx.has_approx;
+        let mut has_approx = has_approx_lift;
         for (var, lo, hi, body) in &pos_foralls {
             let finite_range = match (lo, hi) {
                 (Term::Int(a), Term::Int(b)) if *b >= *a && (*b - *a) <= 16 => Some((*a, *b)),
@@ -163,6 +173,50 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
             counterexample: model,
         },
         BranchRes::Unknown(reason) => ProofOutcome::Unknown { reason },
+    }
+}
+
+fn formula_has_forall(f: &Formula) -> bool {
+    match f {
+        Formula::Forall { .. } => true,
+        Formula::Not(a) => formula_has_forall(a),
+        Formula::And(vs) | Formula::Or(vs) => vs.iter().any(formula_has_forall),
+        Formula::Implies(a, b) => formula_has_forall(a) || formula_has_forall(b),
+        _ => false,
+    }
+}
+
+fn formula_needs_lift(f: &Formula) -> bool {
+    match f {
+        Formula::Eq(a, b)
+        | Formula::Ne(a, b)
+        | Formula::Lt(a, b)
+        | Formula::Le(a, b)
+        | Formula::Gt(a, b)
+        | Formula::Ge(a, b) => term_needs_lift(a) || term_needs_lift(b),
+        Formula::Not(a) => formula_needs_lift(a),
+        Formula::And(vs) | Formula::Or(vs) => vs.iter().any(formula_needs_lift),
+        Formula::Implies(a, b) => formula_needs_lift(a) || formula_needs_lift(b),
+        Formula::Forall { .. } => true,
+        _ => false,
+    }
+}
+
+fn term_needs_lift(t: &Term) -> bool {
+    match t {
+        Term::Ite(_, _, _)
+        | Term::Div(_, _)
+        | Term::Mod(_, _)
+        | Term::Store(_, _, _)
+        | Term::Select(_, _)
+        | Term::Tag(_)
+        | Term::Payload(_) => true,
+        Term::Add(a, b) | Term::Sub(a, b) | Term::Mul(a, b) => {
+            term_needs_lift(a) || term_needs_lift(b)
+        }
+        Term::Neg(a) | Term::Len(a) | Term::Field(a, _) => term_needs_lift(a),
+        Term::App(_, args) => args.iter().any(term_needs_lift),
+        Term::Int(_) | Term::Var(_) => false,
     }
 }
 
@@ -425,6 +479,12 @@ fn simplify(f: Formula) -> Formula {
                 _ => Formula::Or(out),
             }
         }
+        Formula::Eq(Term::Int(a), Term::Int(b)) => Formula::Bool(a == b),
+        Formula::Ne(Term::Int(a), Term::Int(b)) => Formula::Bool(a != b),
+        Formula::Le(Term::Int(a), Term::Int(b)) => Formula::Bool(a <= b),
+        Formula::Ge(Term::Int(a), Term::Int(b)) => Formula::Bool(a >= b),
+        Formula::Lt(Term::Int(a), Term::Int(b)) => Formula::Bool(a < b),
+        Formula::Gt(Term::Int(a), Term::Int(b)) => Formula::Bool(a > b),
         Formula::Eq(a, b) if a == b => Formula::Bool(true),
         Formula::Ne(a, b) if a == b => Formula::Bool(false),
         Formula::Le(a, b) if a == b => Formula::Bool(true),
@@ -451,8 +511,11 @@ impl DpllSolver {
         let mut disjuncts = Vec::new();
         flatten_conj(f, &mut lits, &mut disjuncts);
 
-        if let BranchRes::Unsat = solve_conjunction(&lits, self.has_approx) {
-            return BranchRes::Unsat;
+        let res = solve_conjunction(&lits, self.has_approx);
+        if matches!(res, BranchRes::Unsat)
+            || (disjuncts.is_empty() && !lits.iter().any(|l| matches!(l, Formula::Ne(_, _))))
+        {
+            return res;
         }
 
         // Drop any disjunction already satisfied by a literal in `lits`.

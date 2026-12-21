@@ -529,12 +529,24 @@ impl<'a> VcGen<'a> {
             )),
             BinOp::And => {
                 let lf = self.eval_formula(lhs, check_runtime);
+                if check_runtime {
+                    self.path_conds.push(lf.clone());
+                }
                 let rf = self.eval_formula(rhs, check_runtime);
+                if check_runtime {
+                    self.path_conds.pop();
+                }
                 SymVal::Bool(Formula::And(vec![lf, rf]))
             }
             BinOp::Or => {
                 let lf = self.eval_formula(lhs, check_runtime);
+                if check_runtime {
+                    self.path_conds.push(Formula::not(lf.clone()));
+                }
                 let rf = self.eval_formula(rhs, check_runtime);
+                if check_runtime {
+                    self.path_conds.pop();
+                }
                 SymVal::Bool(Formula::Or(vec![lf, rf]))
             }
             BinOp::Implies => {
