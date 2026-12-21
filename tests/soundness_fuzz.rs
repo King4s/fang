@@ -1,4 +1,5 @@
 use fang::prover::SolverMode;
+use fang::repair::repair_source;
 use fang::{check_source, run_interpreted, verify_program};
 
 /// Simple deterministic xorshift64 PRNG so fuzzing is 100% reproducible.
@@ -17,21 +18,21 @@ impl Rng {
     }
 }
 
-/// Differential soundness fuzzer: generates 200+ random Fang programs and guarantees:
+/// Differential soundness fuzzer: generates 500 diverse Fang programs and guarantees:
 /// 1) The prover never panics on extreme boundaries.
 /// 2) Every program Fang proves safe runs in the checked interpreter with ZERO safety errors.
 #[test]
-fn differential_soundness_fuzz_200_programs() {
+fn differential_soundness_fuzz_500_programs() {
     let mut rng = Rng(0xF4A6_2026_1221_0001);
     let mut proved_and_ran = 0usize;
     let mut rejected = 0usize;
 
-    for i in 0..220 {
-        let kind = i % 5;
+    for i in 0..500 {
+        let kind = i % 8;
         let a = rng.range(-500, 500);
         let b = rng.range(-500, 500);
         let src = match kind {
-            // 0: arithmetic with/without guards
+            // 0: signed/unsigned arithmetic with/without guards
             0 => {
                 let op = ["+", "-", "*"][i % 3];
                 if i % 2 == 0 {
@@ -82,7 +83,7 @@ fn differential_soundness_fuzz_200_programs() {
                 }
             }
             // 4: Vec push/pop/index
-            _ => {
+            4 => {
                 let n = (rng.next() % 5) as usize;
                 let mut pushes = String::new();
                 for j in 0..n {
@@ -91,6 +92,34 @@ fn differential_soundness_fuzz_200_programs() {
                 format!(
                     "pub fn f() -> i64 {{ let mut v: Vec<i64> = vec_new(); {}v.pop() }}\nfn main() {{ println(f()); }}",
                     pushes
+                )
+            }
+            // 5: f64 division & sqrt_f64 safety
+            5 => {
+                if i % 2 == 0 {
+                    format!(
+                        "pub fn f(x: f64, y: f64) -> f64 requires {{ x >= 0.0 && y != 0.0 }} {{ sqrt_f64(x) / y }}\nfn main() {{ println(f({}.0, {}.0)); }}",
+                        a.abs() + 1,
+                        (b.abs() % 50) + 1
+                    )
+                } else {
+                    "pub fn f(x: f64) -> f64 { sqrt_f64(x) }\nfn main() { println(f(-4.0)); }".into()
+                }
+            }
+            // 6: for loops with invariants
+            6 => {
+                let lim = (rng.next() % 10) as i64 + 1;
+                format!(
+                    "pub fn f() -> i64 {{ let mut s: i64 = 0; for i in 0..{} invariant {{ s >= 0 && s <= i }} {{ s = s + 1; }} s }}\nfn main() {{ println(f()); }}",
+                    lim
+                )
+            }
+            // 7: enum + exhaustive match
+            _ => {
+                let v = (rng.next() % 3) as i64;
+                format!(
+                    "enum Tag {{ A(i64), B }}\npub fn f(x: i64) -> i64 requires {{ x >= -100 && x <= 100 }} {{ let t = if x >= 0 {{ Tag::A(x) }} else {{ Tag::B }}; match t {{ Tag::A(n) => n + 1, Tag::B => 0 }} }}\nfn main() {{ println(f({})); }}",
+                    v - 1
                 )
             }
         };
@@ -114,6 +143,49 @@ fn differential_soundness_fuzz_200_programs() {
         }
     }
 
-    assert!(proved_and_ran >= 50, "expected >= 50 proved programs, got {}", proved_and_ran);
-    assert!(rejected >= 50, "expected >= 50 rejected unsafe programs, got {}", rejected);
+    assert!(proved_and_ran >= 150, "expected >= 150 proved programs, got {}", proved_and_ran);
+    assert!(rejected >= 100, "expected >= 100 rejected unsafe programs, got {}", rejected);
+}
+
+/// Auto-repair fuzz test: generates 100 unguarded functions across overflow, div-by-zero,
+/// bounds, shift, and f64 sqrt; confirms EVERY repaired program independently verifies cleanly.
+#[test]
+fn auto_repair_soundness_fuzz_100_programs() {
+    let mut rng = Rng(0xAEAD_9911_2026_1221);
+    let mut repaired_ok = 0usize;
+
+    for i in 0..100 {
+        let src = match i % 6 {
+            0 => format!("pub fn f(x: u8) -> u8 {{ x + {} }}\n", (rng.next() % 40) + 1),
+            1 => {
+                let op = if i % 2 == 0 { "/" } else { "%" };
+                format!("pub fn f(a: i64, b: i64) -> i64 {{ a {} b }}\n", op)
+            }
+            2 => "pub fn f(buf: &[i64], k: usize) -> i64 { buf[k] }\n".into(),
+            3 => {
+                let ty = if i % 2 == 0 { "u8" } else { "u32" };
+                format!("pub fn f(x: {t}, s: usize) -> {t} {{ x << s }}\n", t = ty)
+            }
+            4 => "pub fn f(a: u32, b: u32) -> u32 { a * b }\n".into(),
+            _ => "pub fn f(x: f64, y: f64) -> f64 { sqrt_f64(x) / y }\n".into(),
+        };
+
+        let res = repair_source(&src, SolverMode::Builtin);
+        assert!(
+            res.repaired,
+            "auto-repair failed on case {}:\nsource:\n{}\npatched:\n{}",
+            i, src, res.patched_source
+        );
+        let checked = check_source(&res.patched_source).unwrap();
+        let rep = verify_program(&checked, SolverMode::Builtin);
+        assert!(
+            rep.is_ok(),
+            "repaired case {} failed independent verification: {:?}",
+            i,
+            rep.failures
+        );
+        repaired_ok += 1;
+    }
+
+    assert_eq!(repaired_ok, 100);
 }

@@ -37,9 +37,14 @@ jobs:
           cargo run -- test examples/option_search.fg
           cargo run -- test examples/v1_showcase.fg
           cargo run -- test examples/multi_file/src/main.fg
-      - name: Generate cross-language bindings (C, TS/WASM, Python, Rust)
+      - name: Generate cross-language bindings and proof certificate
         run: |
           cargo run -- bindgen examples/clamp.fg --lang c -o target/bind_c
           cargo run -- bindgen examples/clamp.fg --lang ts -o target/bind_ts
+          cargo run -- bindgen examples/clamp.fg --lang js -o target/bind_js
           cargo run -- bindgen examples/clamp.fg --lang python -o target/bind_py
+          cargo run -- bindgen examples/clamp.fg --lang go -o target/bind_go
           cargo run -- bindgen examples/clamp.fg --lang rust -o target/bind_rs
+          cargo run -- bindgen examples/clamp.fg --lang schema -o target/bind_schema
+          cargo run -- cert examples/clamp.fg -o target/clamp.cert.json
+          cargo run -- cert --verify target/clamp.cert.json

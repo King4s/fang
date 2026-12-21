@@ -1,10 +1,10 @@
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::backend::{default_output_path, Backend, CodegenOptions, RustNativeBackend, TargetSpec};
 use crate::interp;
 use crate::json::{diags_to_json, parse_json, report_to_json, JsonValue};
 use crate::loader::load_program_from_file;
+use crate::mcp_tools::{call_bindgen, call_build, call_cert, call_repair};
 use crate::prover::SolverMode;
 use crate::{check_source, typecheck, verify_program};
 
@@ -94,7 +94,7 @@ fn jsonrpc_error(id: JsonValue, code: i64, message: &str) -> JsonValue {
     ])
 }
 
-fn tool_result(text: String, is_error: bool) -> JsonValue {
+pub(crate) fn tool_result(text: String, is_error: bool) -> JsonValue {
     JsonValue::obj(vec![
         (
             "content",
@@ -196,6 +196,36 @@ fn tools_list() -> JsonValue {
                 ("description", JsonValue::Str("Formally verify a Fang (.fg) file and compile it to native Windows .exe, Linux ELF, or WebAssembly .wasm.".into())),
                 ("inputSchema", schema_build),
             ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_repair".into())),
+                ("description", JsonValue::Str("Automatically synthesize missing requires {...} preconditions for failing VCs and verify the repaired Fang code.".into())),
+                ("inputSchema", schema_check.clone()),
+            ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_cert".into())),
+                ("description", JsonValue::Str("Verify Fang (.fg) code and emit a tamper-evident SHA-256 proof certificate (fang.proof-certificate/v1).".into())),
+                ("inputSchema", schema_check),
+            ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_bindgen".into())),
+                ("description", JsonValue::Str("Verify a Fang (.fg) file and export bindings for c, ts, js, python, go, rust, or schema (LLM tool JSON).".into())),
+                (
+                    "inputSchema",
+                    JsonValue::obj(vec![
+                        ("type", JsonValue::Str("object".into())),
+                        (
+                            "properties",
+                            JsonValue::obj(vec![
+                                ("file", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                                ("lang", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                                ("output_dir", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                                ("solver", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                            ]),
+                        ),
+                        ("required", JsonValue::Array(vec![JsonValue::Str("file".into()), JsonValue::Str("lang".into())])),
+                    ]),
+                ),
+            ]),
         ]),
     )])
 }
@@ -220,12 +250,15 @@ fn handle_tool_call(id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
         "fang_verify_fn" => call_verify_fn(args, solver),
         "fang_stdlib_docs" => call_stdlib_docs(args),
         "fang_build" => call_build(args, solver),
+        "fang_repair" => call_repair(args, solver),
+        "fang_cert" => call_cert(args, solver),
+        "fang_bindgen" => call_bindgen(args, solver),
         _ => return jsonrpc_error(id, -32602, &format!("unknown tool: {}", name)),
     };
     jsonrpc_ok(id, res)
 }
 
-fn load_from_args(
+pub(crate) fn load_from_args(
     args: Option<&JsonValue>,
 ) -> Result<(Vec<(String, String)>, crate::ast::CheckedProgram), JsonValue> {
     if let Some(src) = args.and_then(|a| a.get("source")).and_then(|v| v.as_str()) {
@@ -475,69 +508,4 @@ fn call_stdlib_docs(args: Option<&JsonValue>) -> JsonValue {
         JsonValue::obj(vec![("modules", JsonValue::Array(mods))]).to_json(),
         false,
     )
-}
-
-fn call_build(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
-    let Some(file) = args.and_then(|a| a.get("file")).and_then(|v| v.as_str()) else {
-        return tool_result(
-            JsonValue::obj(vec![
-                ("ok", JsonValue::Bool(false)),
-                ("error", JsonValue::Str("missing 'file'".into())),
-            ])
-            .to_json(),
-            true,
-        );
-    };
-    let (files, checked) = match load_from_args(args) {
-        Ok(x) => x,
-        Err(e) => return e,
-    };
-    let report = verify_program(&checked, solver);
-    if !report.is_ok() {
-        return tool_result(report_to_json(&files, &report).to_json(), true);
-    }
-    let target = args
-        .and_then(|a| a.get("target"))
-        .and_then(|v| v.as_str())
-        .map(TargetSpec::from_str)
-        .unwrap_or(TargetSpec::Native);
-    let release = args
-        .and_then(|a| a.get("release"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let path = Path::new(file);
-    let out_path = args
-        .and_then(|a| a.get("output"))
-        .and_then(|v| v.as_str())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_output_path(path, &target));
-
-    let opts = CodegenOptions {
-        target,
-        release,
-        verified: true,
-        emit_rs: None,
-        output_path: out_path,
-    };
-    match RustNativeBackend.build(&checked, &opts) {
-        Ok(art) => tool_result(
-            JsonValue::obj(vec![
-                ("ok", JsonValue::Bool(true)),
-                (
-                    "output",
-                    JsonValue::Str(art.output_path.display().to_string()),
-                ),
-            ])
-            .to_json(),
-            false,
-        ),
-        Err(e) => tool_result(
-            JsonValue::obj(vec![
-                ("ok", JsonValue::Bool(false)),
-                ("error", JsonValue::Str(e)),
-            ])
-            .to_json(),
-            true,
-        ),
-    }
 }

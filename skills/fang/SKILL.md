@@ -1,9 +1,9 @@
 ---
 name: fang
-description: Headless, zero-dependency verified systems language for AI agents. Write, formally verify, test, explain, and export Fang v1.0 (.fg) modules to C, TypeScript/WASM, Python, or Rust via CLI, LSP, or the 7-tool fang mcp server.
+description: Headless, zero-dependency verified systems language for AI agents. Write, auto-repair, formally verify, certify (SHA-256), test, explain, and export Fang v1.1 (.fg) modules to C, TS/JS/WASM, Python, Go, Rust, or LLM tool JSON via CLI, NDJSON batch, LSP, or the 10-tool fang mcp server.
 ---
 
-# Fang v1.0 Language Skill (Headless / Pure AI)
+# Fang v1.1 Language Skill (Headless / Pure AI)
 
 Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Windsurf, custom pipelines).
 
@@ -11,15 +11,18 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 
 - `fang agent-setup [dir]` (drops `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `skills/fang/SKILL.md` into any project)
 - `fang check [file.fg] --cache --format json`
+- `fang repair <file.fg> [--apply] --format json`
+- `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
+- `fang batch` (high-throughput NDJSON stdio worker)
 - `fang test [file.fg] --format json`
 - `fang explain [file.fg] --format json`
-- `fang bindgen <file.fg> --lang c|ts|python|rust -o <dir>`
+- `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>`
 - `fang build <file.fg> --backend c --emit-c`
 - `fang doctor`
 - `fang lsp` (headless stdio LSP server)
-- `fang mcp` (7 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`)
+- `fang mcp` (10 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_cert`, `fang_bindgen`)
 
-## v1.0 Features
+## v1.1 Features
 
 - Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)
 - Embedded stdlib: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`

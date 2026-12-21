@@ -37,6 +37,9 @@ fn main() {
 fn run_cli(args: &[String]) -> i32 {
     match args[0].as_str() {
         "check" => cmd_check(&args[1..]),
+        "repair" => cli_cmd::cmd_repair(&args[1..]),
+        "cert" => cli_cmd::cmd_cert(&args[1..]),
+        "batch" => cli_cmd::cmd_batch(),
         "test" => cmd_test(&args[1..]),
         "explain" => cli_cmd::cmd_explain(&args[1..]),
         "build" => cmd_build(&args[1..]),
