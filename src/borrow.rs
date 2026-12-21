@@ -6,6 +6,19 @@ use crate::ast::{Block, CheckedProgram, Diagnostic, Expr, ExprKind, Function, St
 /// - Tracks move-only values (`Vec<T>`, `String`) and rejects use-after-move (`E0260`).
 /// - Rejects mutable aliasing when passing the same variable twice as `&mut [T]` (`E0261`).
 pub fn check_borrows(checked: &CheckedProgram) -> Vec<Diagnostic> {
+    let needs_check = checked
+        .program
+        .functions
+        .iter()
+        .any(|f| f.params.iter().any(|p| p.ty.is_owned_move() || matches!(p.ty, Type::MutSlice(_))))
+        || checked
+            .expr_types
+            .values()
+            .any(|t| t.is_owned_move() || matches!(t, Type::MutSlice(_)));
+    if !needs_check {
+        return Vec::new();
+    }
+
     let mut checker = BorrowChecker {
         checked,
         errors: Vec::new(),

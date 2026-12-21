@@ -93,21 +93,21 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
 }
 
 pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Diagnostic> {
-    let chars: Vec<char> = source.chars().collect();
-    let mut pos = 0;
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut pos = 0usize;
     let mut line = 1usize;
     let mut col = 1usize;
-    let mut tokens = Vec::with_capacity((source.len() / 4).max(16));
+    let mut tokens = Vec::with_capacity((len / 4).max(16));
 
-    let peek = |p: usize| chars.get(p).copied();
-    let mk_span = |l: usize, c: usize, len: usize| Span::with_file(file_id, l, c, len);
+    let mk_span = |l: usize, c: usize, span_len: usize| Span::with_file(file_id, l, c, span_len);
 
-    while pos < chars.len() {
-        let ch = chars[pos];
+    while pos < len {
+        let b = bytes[pos];
 
-        // Whitespace
-        if ch.is_whitespace() {
-            if ch == '\n' {
+        // Fast ASCII whitespace
+        if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' {
+            if b == b'\n' {
                 line += 1;
                 col = 1;
             } else {
@@ -116,37 +116,62 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
             pos += 1;
             continue;
         }
+        // Unicode whitespace fallback
+        if b >= 0x80 {
+            let ch = source[pos..].chars().next().unwrap();
+            if ch.is_whitespace() {
+                col += 1;
+                pos += ch.len_utf8();
+                continue;
+            }
+            return Err(Diagnostic::error(
+                "E0004",
+                format!("unexpected character '{}'", ch),
+                mk_span(line, col, 1),
+            ));
+        }
 
         // Line comment //
-        if ch == '/' && peek(pos + 1) == Some('/') {
-            while pos < chars.len() && chars[pos] != '\n' {
-                pos += 1;
+        if b == b'/' && bytes.get(pos + 1) == Some(&b'/') {
+            pos += 2;
+            col += 2;
+            while pos < len && bytes[pos] != b'\n' {
+                if bytes[pos] < 0x80 {
+                    pos += 1;
+                } else {
+                    pos += source[pos..].chars().next().unwrap().len_utf8();
+                }
                 col += 1;
             }
             continue;
         }
 
         // Block comment /* ... */
-        if ch == '/' && peek(pos + 1) == Some('*') {
+        if b == b'/' && bytes.get(pos + 1) == Some(&b'*') {
             let start_line = line;
             let start_col = col;
             pos += 2;
             col += 2;
             let mut closed = false;
-            while pos < chars.len() {
-                if chars[pos] == '*' && peek(pos + 1) == Some('/') {
+            while pos < len {
+                let cb = bytes[pos];
+                if cb == b'*' && bytes.get(pos + 1) == Some(&b'/') {
                     pos += 2;
                     col += 2;
                     closed = true;
                     break;
                 }
-                if chars[pos] == '\n' {
+                if cb == b'\n' {
                     line += 1;
                     col = 1;
+                    pos += 1;
+                } else if cb < 0x80 {
+                    col += 1;
+                    pos += 1;
                 } else {
                     col += 1;
+                    pos += source[pos..].chars().next().unwrap().len_utf8();
                 }
-                pos += 1;
             }
             if !closed {
                 return Err(Diagnostic::error(
@@ -162,30 +187,30 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
         let start_col = col;
 
         // String literal "..."
-        if ch == '"' {
+        if b == b'"' {
             pos += 1;
             col += 1;
             let mut buf = String::new();
             let mut closed = false;
-            while pos < chars.len() {
-                let c = chars[pos];
-                if c == '"' {
+            while pos < len {
+                let cb = bytes[pos];
+                if cb == b'"' {
                     pos += 1;
                     col += 1;
                     closed = true;
                     break;
                 }
-                if c == '\n' {
+                if cb == b'\n' {
                     return Err(Diagnostic::error(
                         "E0005",
                         "unterminated string literal",
                         mk_span(start_line, start_col, buf.len() + 1),
                     ));
                 }
-                if c == '\\' {
+                if cb == b'\\' {
                     pos += 1;
                     col += 1;
-                    let esc = chars.get(pos).copied().ok_or_else(|| {
+                    let esc = bytes.get(pos).copied().ok_or_else(|| {
                         Diagnostic::error(
                             "E0005",
                             "unterminated escape sequence in string literal",
@@ -193,15 +218,16 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
                         )
                     })?;
                     let decoded = match esc {
-                        '"' => '"',
-                        '\\' => '\\',
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        other => {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'n' => '\n',
+                        b't' => '\t',
+                        b'r' => '\r',
+                        _ => {
+                            let ch = source[pos..].chars().next().unwrap();
                             return Err(Diagnostic::error(
                                 "E0006",
-                                format!("unknown escape sequence '\\{}'", other),
+                                format!("unknown escape sequence '\\{}'", ch),
                                 mk_span(line, col.saturating_sub(1), 2),
                             ));
                         }
@@ -209,9 +235,14 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
                     buf.push(decoded);
                     pos += 1;
                     col += 1;
-                } else {
-                    buf.push(c);
+                } else if cb < 0x80 {
+                    buf.push(cb as char);
                     pos += 1;
+                    col += 1;
+                } else {
+                    let ch = source[pos..].chars().next().unwrap();
+                    buf.push(ch);
+                    pos += ch.len_utf8();
                     col += 1;
                 }
             }
@@ -222,71 +253,101 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
                     mk_span(start_line, start_col, buf.len() + 1),
                 ));
             }
-            let len = buf.len() + 2;
+            let span_len = buf.len() + 2;
             tokens.push(Token {
                 kind: TokenKind::Str(buf),
-                span: mk_span(start_line, start_col, len),
+                span: mk_span(start_line, start_col, span_len),
             });
             continue;
         }
 
-        // Integer literal (decimal or 0x hex, supports `_`)
-        if ch.is_ascii_digit() {
+        // Integer/float literal (decimal or 0x hex, supports `_`) — zero-alloc integer parsing.
+        if b.is_ascii_digit() {
             let start_pos = pos;
-            if ch == '0' && matches!(peek(pos + 1), Some('x') | Some('X')) {
+            if b == b'0' && matches!(bytes.get(pos + 1), Some(b'x') | Some(b'X')) {
                 pos += 2;
                 col += 2;
                 let hex_start = pos;
-                while pos < chars.len() && (chars[pos].is_ascii_hexdigit() || chars[pos] == '_') {
+                let mut val: i128 = 0;
+                let mut has_digit = false;
+                let mut overflow = false;
+                while pos < len && (bytes[pos].is_ascii_hexdigit() || bytes[pos] == b'_') {
+                    let hb = bytes[pos];
+                    if hb != b'_' {
+                        has_digit = true;
+                        let d = match hb {
+                            b'0'..=b'9' => (hb - b'0') as i128,
+                            b'a'..=b'f' => (hb - b'a' + 10) as i128,
+                            _ => (hb - b'A' + 10) as i128,
+                        };
+                        match val.checked_mul(16).and_then(|v| v.checked_add(d)) {
+                            Some(nv) => val = nv,
+                            None => overflow = true,
+                        }
+                    }
                     pos += 1;
                     col += 1;
                 }
-                let raw: String = chars[hex_start..pos].iter().filter(|&&c| c != '_').collect();
-                if raw.is_empty() {
+                if !has_digit {
                     return Err(Diagnostic::error(
                         "E0002",
                         "expected hex digits after '0x'",
                         mk_span(start_line, start_col, pos - start_pos),
                     ));
                 }
-                let val = i128::from_str_radix(&raw, 16).map_err(|_| {
-                    Diagnostic::error(
+                if overflow {
+                    return Err(Diagnostic::error(
                         "E0003",
-                        format!("integer literal overflow: 0x{}", raw),
+                        format!("integer literal overflow: 0x{}", &source[hex_start..pos]),
                         mk_span(start_line, start_col, pos - start_pos),
-                    )
-                })?;
+                    ));
+                }
                 tokens.push(Token {
                     kind: TokenKind::Int(val),
                     span: mk_span(start_line, start_col, pos - start_pos),
                 });
             } else {
-                while pos < chars.len() && (chars[pos].is_ascii_digit() || chars[pos] == '_') {
+                let mut val: i128 = 0;
+                let mut overflow = false;
+                while pos < len && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
+                    let db = bytes[pos];
+                    if db != b'_' {
+                        let d = (db - b'0') as i128;
+                        match val.checked_mul(10).and_then(|v| v.checked_add(d)) {
+                            Some(nv) => val = nv,
+                            None => overflow = true,
+                        }
+                    }
                     pos += 1;
                     col += 1;
                 }
                 // Float literal: only when followed by `.` and an ASCII digit (never break `0..n` or `x.len()`).
-                if peek(pos) == Some('.') && peek(pos + 1).is_some_and(|c| c.is_ascii_digit()) {
+                if bytes.get(pos) == Some(&b'.')
+                    && bytes.get(pos + 1).is_some_and(|c| c.is_ascii_digit())
+                {
                     pos += 1;
                     col += 1;
-                    while pos < chars.len() && (chars[pos].is_ascii_digit() || chars[pos] == '_') {
+                    while pos < len && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
                         pos += 1;
                         col += 1;
                     }
-                    let raw: String = chars[start_pos..pos].iter().filter(|&&c| c != '_').collect();
+                    let slice = &source[start_pos..pos];
+                    let raw = if slice.contains('_') {
+                        slice.replace('_', "")
+                    } else {
+                        slice.to_string()
+                    };
                     tokens.push(Token {
                         kind: TokenKind::Float(raw),
                         span: mk_span(start_line, start_col, pos - start_pos),
                     });
+                } else if overflow {
+                    return Err(Diagnostic::error(
+                        "E0003",
+                        format!("integer literal overflow: {}", &source[start_pos..pos]),
+                        mk_span(start_line, start_col, pos - start_pos),
+                    ));
                 } else {
-                    let raw: String = chars[start_pos..pos].iter().filter(|&&c| c != '_').collect();
-                    let val = raw.parse::<i128>().map_err(|_| {
-                        Diagnostic::error(
-                            "E0003",
-                            format!("integer literal overflow: {}", raw),
-                            mk_span(start_line, start_col, pos - start_pos),
-                        )
-                    })?;
                     tokens.push(Token {
                         kind: TokenKind::Int(val),
                         span: mk_span(start_line, start_col, pos - start_pos),
@@ -296,15 +357,17 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
             continue;
         }
 
-        // Identifiers & keywords
-        if ch.is_ascii_alphabetic() || ch == '_' {
+        // Identifiers & keywords (zero-alloc keyword match on `&str` slice)
+        if b.is_ascii_alphabetic() || b == b'_' {
             let start_pos = pos;
-            while pos < chars.len() && (chars[pos].is_ascii_alphanumeric() || chars[pos] == '_') {
+            pos += 1;
+            col += 1;
+            while pos < len && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
                 pos += 1;
                 col += 1;
             }
-            let word: String = chars[start_pos..pos].iter().collect();
-            let kind = match word.as_str() {
+            let word = &source[start_pos..pos];
+            let kind = match word {
                 "fn" => TokenKind::Fn,
                 "pub" => TokenKind::Pub,
                 "spec" => TokenKind::Spec,
@@ -333,7 +396,7 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
                 "print" => TokenKind::Print,
                 "println" => TokenKind::Println,
                 "as" => TokenKind::As,
-                _ => TokenKind::Ident(word),
+                _ => TokenKind::Ident(word.to_string()),
             };
             tokens.push(Token {
                 kind,
@@ -343,7 +406,7 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
         }
 
         // 3-char operator
-        if ch == '=' && peek(pos + 1) == Some('=') && peek(pos + 2) == Some('>') {
+        if b == b'=' && bytes.get(pos + 1) == Some(&b'=') && bytes.get(pos + 2) == Some(&b'>') {
             tokens.push(Token {
                 kind: TokenKind::Implies,
                 span: mk_span(start_line, start_col, 3),
@@ -354,19 +417,19 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
         }
 
         // 2-char operators
-        let two = match (ch, peek(pos + 1)) {
-            ('=', Some('>')) => Some(TokenKind::FatArrow),
-            (':', Some(':')) => Some(TokenKind::ColonColon),
-            ('.', Some('.')) => Some(TokenKind::DotDot),
-            ('=', Some('=')) => Some(TokenKind::EqEq),
-            ('!', Some('=')) => Some(TokenKind::BangEq),
-            ('<', Some('=')) => Some(TokenKind::LtEq),
-            ('>', Some('=')) => Some(TokenKind::GtEq),
-            ('<', Some('<')) => Some(TokenKind::Shl),
-            ('>', Some('>')) => Some(TokenKind::Shr),
-            ('&', Some('&')) => Some(TokenKind::AndAnd),
-            ('|', Some('|')) => Some(TokenKind::OrOr),
-            ('-', Some('>')) => Some(TokenKind::Arrow),
+        let two = match (b, bytes.get(pos + 1).copied()) {
+            (b'=', Some(b'>')) => Some(TokenKind::FatArrow),
+            (b':', Some(b':')) => Some(TokenKind::ColonColon),
+            (b'.', Some(b'.')) => Some(TokenKind::DotDot),
+            (b'=', Some(b'=')) => Some(TokenKind::EqEq),
+            (b'!', Some(b'=')) => Some(TokenKind::BangEq),
+            (b'<', Some(b'=')) => Some(TokenKind::LtEq),
+            (b'>', Some(b'=')) => Some(TokenKind::GtEq),
+            (b'<', Some(b'<')) => Some(TokenKind::Shl),
+            (b'>', Some(b'>')) => Some(TokenKind::Shr),
+            (b'&', Some(b'&')) => Some(TokenKind::AndAnd),
+            (b'|', Some(b'|')) => Some(TokenKind::OrOr),
+            (b'-', Some(b'>')) => Some(TokenKind::Arrow),
             _ => None,
         };
         if let Some(kind) = two {
@@ -380,31 +443,31 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
         }
 
         // 1-char tokens
-        let one = match ch {
-            '+' => Some(TokenKind::Plus),
-            '-' => Some(TokenKind::Minus),
-            '*' => Some(TokenKind::Star),
-            '/' => Some(TokenKind::Slash),
-            '%' => Some(TokenKind::Percent),
-            '<' => Some(TokenKind::Lt),
-            '>' => Some(TokenKind::Gt),
-            '=' => Some(TokenKind::Eq),
-            '!' => Some(TokenKind::Bang),
-            '&' => Some(TokenKind::Amp),
-            '|' => Some(TokenKind::Pipe),
-            '^' => Some(TokenKind::Caret),
-            '#' => Some(TokenKind::Hash),
-            '(' => Some(TokenKind::LParen),
-            ')' => Some(TokenKind::RParen),
-            '{' => Some(TokenKind::LBrace),
-            '}' => Some(TokenKind::RBrace),
-            '[' => Some(TokenKind::LBracket),
-            ']' => Some(TokenKind::RBracket),
-            ',' => Some(TokenKind::Comma),
-            ':' => Some(TokenKind::Colon),
-            ';' => Some(TokenKind::Semi),
-            '.' => Some(TokenKind::Dot),
-            '?' => Some(TokenKind::Question),
+        let one = match b {
+            b'+' => Some(TokenKind::Plus),
+            b'-' => Some(TokenKind::Minus),
+            b'*' => Some(TokenKind::Star),
+            b'/' => Some(TokenKind::Slash),
+            b'%' => Some(TokenKind::Percent),
+            b'<' => Some(TokenKind::Lt),
+            b'>' => Some(TokenKind::Gt),
+            b'=' => Some(TokenKind::Eq),
+            b'!' => Some(TokenKind::Bang),
+            b'&' => Some(TokenKind::Amp),
+            b'|' => Some(TokenKind::Pipe),
+            b'^' => Some(TokenKind::Caret),
+            b'#' => Some(TokenKind::Hash),
+            b'(' => Some(TokenKind::LParen),
+            b')' => Some(TokenKind::RParen),
+            b'{' => Some(TokenKind::LBrace),
+            b'}' => Some(TokenKind::RBrace),
+            b'[' => Some(TokenKind::LBracket),
+            b']' => Some(TokenKind::RBracket),
+            b',' => Some(TokenKind::Comma),
+            b':' => Some(TokenKind::Colon),
+            b';' => Some(TokenKind::Semi),
+            b'.' => Some(TokenKind::Dot),
+            b'?' => Some(TokenKind::Question),
             _ => None,
         };
         if let Some(kind) = one {
@@ -419,7 +482,7 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
 
         return Err(Diagnostic::error(
             "E0004",
-            format!("unexpected character '{}'", ch),
+            format!("unexpected character '{}'", b as char),
             mk_span(start_line, start_col, 1),
         ));
     }

@@ -77,7 +77,9 @@ impl Parser {
 
     pub(crate) fn eat(&mut self, expected: &TokenKind) -> bool {
         if self.peek_kind() == expected {
-            self.advance();
+            if self.pos + 1 < self.tokens.len() {
+                self.pos += 1;
+            }
             true
         } else {
             false
@@ -97,16 +99,23 @@ impl Parser {
     }
 
     pub(crate) fn expect_ident(&mut self, desc: &str) -> Result<(String, Span), Diagnostic> {
-        match self.peek_kind().clone() {
-            TokenKind::Ident(name) => {
-                let tok = self.advance();
-                Ok((name, tok.span))
+        if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            let idx = self.pos;
+            let span = self.tokens[idx].span;
+            let kind = std::mem::replace(&mut self.tokens[idx].kind, TokenKind::Eof);
+            if self.pos + 1 < self.tokens.len() {
+                self.pos += 1;
             }
-            _ => Err(Diagnostic::error(
+            let TokenKind::Ident(name) = kind else {
+                unreachable!();
+            };
+            Ok((name, span))
+        } else {
+            Err(Diagnostic::error(
                 "E0102",
                 format!("expected {}, found {:?}", desc, self.peek_kind()),
                 self.peek().span,
-            )),
+            ))
         }
     }
 
