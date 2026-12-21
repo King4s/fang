@@ -435,12 +435,35 @@ impl Parser {
             TokenKind::LBracket => {
                 self.advance();
                 let mut elems = Vec::new();
-                while *self.peek_kind() != TokenKind::RBracket
+                if *self.peek_kind() != TokenKind::RBracket
                     && *self.peek_kind() != TokenKind::Eof
                 {
-                    elems.push(self.parse_expr_with_struct(true)?);
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
+                    let first = self.parse_expr_with_struct(true)?;
+                    if self.eat(&TokenKind::Semi) {
+                        let len_tok = self.advance();
+                        let count = match len_tok.kind {
+                            TokenKind::Int(n) if (0..=4096).contains(&n) => n as usize,
+                            other => {
+                                return Err(Diagnostic::error(
+                                    "E0115",
+                                    format!("expected array repeat length (0..=4096), found {:?}", other),
+                                    len_tok.span,
+                                ));
+                            }
+                        };
+                        self.expect(TokenKind::RBracket, "']'")?;
+                        elems.reserve(count);
+                        for _ in 0..count {
+                            elems.push(self.mk_expr(first.kind.clone(), first.span));
+                        }
+                        return Ok(self.mk_expr(ExprKind::ArrayLit(elems), tok.span));
+                    }
+                    elems.push(first);
+                    while self.eat(&TokenKind::Comma)
+                        && *self.peek_kind() != TokenKind::RBracket
+                        && *self.peek_kind() != TokenKind::Eof
+                    {
+                        elems.push(self.parse_expr_with_struct(true)?);
                     }
                 }
                 self.expect(TokenKind::RBracket, "']'")?;

@@ -1,6 +1,6 @@
 use crate::formula::{Formula, Term, VerificationCondition};
 use crate::linear::{solve_conjunction, BranchRes};
-use crate::prover_lift::{formula_has_forall, formula_needs_lift, term_needs_lift, LiftCtx};
+use crate::prover_lift::{coi_prune, formula_has_forall, formula_needs_lift, term_needs_lift, LiftCtx};
 use crate::quant::{collect_candidates, extract_and_skolemize, subst_formula};
 use crate::smtlib;
 
@@ -51,6 +51,39 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
         return ProofOutcome::Proved;
     }
 
+    // 0.25. Sound goal-conjunction splitting: `P => (A ∧ B)` iff `(P => A) ∧ (P => B)`.
+    if let Formula::And(ref subgoals) = vc.goal {
+        if subgoals.len() > 1 {
+            let mut unknown: Option<String> = None;
+            for sg in subgoals {
+                let sub_vc = VerificationCondition {
+                    id: vc.id,
+                    function: vc.function.clone(),
+                    kind: vc.kind,
+                    description: vc.description.clone(),
+                    span: vc.span,
+                    premises: vc.premises.clone(),
+                    goal: sg.clone(),
+                };
+                match prove_builtin(&sub_vc) {
+                    ProofOutcome::Proved => continue,
+                    ProofOutcome::Refuted { counterexample } => {
+                        return ProofOutcome::Refuted { counterexample };
+                    }
+                    ProofOutcome::Unknown { reason } => {
+                        if unknown.is_none() {
+                            unknown = Some(reason);
+                        }
+                    }
+                }
+            }
+            return match unknown {
+                Some(reason) => ProofOutcome::Unknown { reason },
+                None => ProofOutcome::Proved,
+            };
+        }
+    }
+
     // 0.5. Direct flat-conjunction fast-path: bypass Skolemize/LiftCtx/NNF/DPLL for atomic
     //      and conjunctive-atomic goals (overflow, bounds, shift, postcondition conjunctions).
     if vc.premises.iter().all(is_flat_conj_no_lift) {
@@ -86,8 +119,40 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
         }
     }
 
-    let mut raw_conjuncts = vc.premises.clone();
-    raw_conjuncts.push(Formula::not(vc.goal.clone()));
+    let base_premises = if vc.premises.len() > 24 && !has_forall_slice(&vc.premises) {
+        let pruned = coi_prune(&vc.premises, &vc.goal);
+        if pruned.len() < vc.premises.len() {
+            let pruned_vc = VerificationCondition {
+                id: vc.id,
+                function: vc.function.clone(),
+                kind: vc.kind,
+                description: vc.description.clone(),
+                span: vc.span,
+                premises: pruned,
+                goal: vc.goal.clone(),
+            };
+            if matches!(prove_builtin_inner(&pruned_vc), ProofOutcome::Proved) {
+                return ProofOutcome::Proved;
+            }
+        }
+        &vc.premises
+    } else {
+        &vc.premises
+    };
+    prove_builtin_inner_with(base_premises, &vc.goal)
+}
+
+fn has_forall_slice(fs: &[Formula]) -> bool {
+    fs.iter().any(formula_has_forall)
+}
+
+fn prove_builtin_inner(vc: &VerificationCondition) -> ProofOutcome {
+    prove_builtin_inner_with(&vc.premises, &vc.goal)
+}
+
+fn prove_builtin_inner_with(premises: &[Formula], goal: &Formula) -> ProofOutcome {
+    let mut raw_conjuncts = premises.to_vec();
+    raw_conjuncts.push(Formula::not(goal.clone()));
 
     // 1. Fast-skip Skolemization and lifting when the VC contains no `Forall`, `Ite`, `Div`,
     //    `Mod`, `Store`, `Select`, `Tag`, or `Payload` terms (vast majority of VCs).
@@ -119,7 +184,7 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
         let base_nnf = simplify(to_nnf(Formula::And(base_lifted.0), false));
         let mut fast_solver = DpllSolver {
             branches: 0,
-            max_branches: 4096,
+            max_branches: 16384,
             has_approx: base_lifted.1,
         };
         return match fast_solver.check(base_nnf) {
@@ -144,7 +209,7 @@ pub fn prove_builtin(vc: &VerificationCondition) -> ProofOutcome {
     let base_nnf = simplify(to_nnf(Formula::And(base_lifted.clone()), false));
     let mut fast_solver = DpllSolver {
         branches: 0,
-        max_branches: 4096,
+        max_branches: 16384,
         has_approx: true,
     };
     let fast_res = fast_solver.check(base_nnf);

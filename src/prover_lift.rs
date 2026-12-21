@@ -1,6 +1,117 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::formula::{Formula, Term};
+
+/// Sound cone-of-influence premise pruning: returns the subset of `premises`
+/// transitively connected by shared variables to `goal`. Proving `subset => goal`
+/// strictly implies `premises => goal`.
+pub(crate) fn coi_prune(premises: &[Formula], goal: &Formula) -> Vec<Formula> {
+    let mut relevant = HashSet::new();
+    collect_formula_vars(goal, &mut relevant);
+    let mut kept = vec![false; premises.len()];
+    let p_vars: Vec<HashSet<String>> = premises
+        .iter()
+        .map(|p| {
+            let mut s = HashSet::new();
+            collect_formula_vars(p, &mut s);
+            s
+        })
+        .collect();
+    for _ in 0..16 {
+        let mut changed = false;
+        for (idx, vars) in p_vars.iter().enumerate() {
+            if kept[idx] {
+                continue;
+            }
+            if vars.iter().any(|v| relevant.contains(v)) {
+                kept[idx] = true;
+                changed = true;
+                for v in vars {
+                    relevant.insert(v.clone());
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    premises
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| kept[*i])
+        .map(|(_, p)| p.clone())
+        .collect()
+}
+
+fn collect_formula_vars(f: &Formula, out: &mut HashSet<String>) {
+    match f {
+        Formula::Bool(_) => {}
+        Formula::Atom(s) => {
+            out.insert(s.clone());
+        }
+        Formula::Not(a) => collect_formula_vars(a, out),
+        Formula::And(vs) | Formula::Or(vs) => {
+            for v in vs {
+                collect_formula_vars(v, out);
+            }
+        }
+        Formula::Implies(a, b) => {
+            collect_formula_vars(a, out);
+            collect_formula_vars(b, out);
+        }
+        Formula::Eq(a, b)
+        | Formula::Ne(a, b)
+        | Formula::Lt(a, b)
+        | Formula::Le(a, b)
+        | Formula::Gt(a, b)
+        | Formula::Ge(a, b) => {
+            collect_term_vars(a, out);
+            collect_term_vars(b, out);
+        }
+        Formula::Forall { var, lo, hi, body } => {
+            collect_term_vars(lo, out);
+            collect_term_vars(hi, out);
+            collect_formula_vars(body, out);
+            out.remove(var);
+        }
+    }
+}
+
+fn collect_term_vars(t: &Term, out: &mut HashSet<String>) {
+    match t {
+        Term::Int(_) => {}
+        Term::Var(v) => {
+            out.insert(v.clone());
+        }
+        Term::Add(a, b)
+        | Term::Sub(a, b)
+        | Term::Mul(a, b)
+        | Term::Div(a, b)
+        | Term::Mod(a, b)
+        | Term::Select(a, b) => {
+            collect_term_vars(a, out);
+            collect_term_vars(b, out);
+        }
+        Term::Store(a, i, v) => {
+            collect_term_vars(a, out);
+            collect_term_vars(i, out);
+            collect_term_vars(v, out);
+        }
+        Term::Neg(a) | Term::Len(a) | Term::Tag(a) | Term::Payload(a) | Term::Field(a, _) => {
+            collect_term_vars(a, out);
+        }
+        Term::Ite(c, th, el) => {
+            collect_formula_vars(c, out);
+            collect_term_vars(th, out);
+            collect_term_vars(el, out);
+        }
+        Term::App(_, args) => {
+            for a in args {
+                collect_term_vars(a, out);
+            }
+        }
+    }
+}
 
 pub(crate) fn formula_has_forall(f: &Formula) -> bool {
     match f {

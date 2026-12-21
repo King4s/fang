@@ -1,72 +1,8 @@
 use std::collections::HashMap;
 
 use crate::ast::{BinOp, Block, CheckedProgram, Expr, ExprKind, MatchPattern, Stmt, Type, UnOp};
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Value {
-    Int(i128),
-    Float(f64),
-    Bool(bool),
-    Str(String),
-    Unit,
-    Array(Vec<Value>),
-    Struct(HashMap<String, Value>),
-    Enum {
-        enum_name: String,
-        variant: String,
-        payload: Option<Box<Value>>,
-    },
-}
-
-impl Value {
-    fn as_float(&self) -> Result<f64, String> {
-        match self {
-            Value::Float(f) => Ok(*f),
-            Value::Int(n) => Ok(*n as f64),
-            other => Err(format!("expected float, got {:?}", other)),
-        }
-    }
-    fn as_str(&self) -> Result<String, String> {
-        match self {
-            Value::Str(s) => Ok(s.clone()),
-            other => Err(format!("expected string, got {:?}", other)),
-        }
-    }
-    fn as_int(&self) -> Result<i128, String> {
-        match self {
-            Value::Int(n) => Ok(*n),
-            other => Err(format!("expected integer, got {:?}", other)),
-        }
-    }
-    fn as_bool(&self) -> Result<bool, String> {
-        match self {
-            Value::Bool(b) => Ok(*b),
-            other => Err(format!("expected bool, got {:?}", other)),
-        }
-    }
-    fn display(&self) -> String {
-        match self {
-            Value::Int(n) => n.to_string(),
-            Value::Float(f) => f.to_string(),
-            Value::Bool(b) => b.to_string(),
-            Value::Str(s) => s.clone(),
-            Value::Unit => "()".into(),
-            Value::Array(elems) => {
-                let s: Vec<String> = elems.iter().map(|e| e.display()).collect();
-                format!("[{}]", s.join(", "))
-            }
-            Value::Struct(fields) => format!("{:?}", fields),
-            Value::Enum {
-                enum_name,
-                variant,
-                payload,
-            } => match payload {
-                Some(p) => format!("{}::{}({})", enum_name, variant, p.display()),
-                None => format!("{}::{}", enum_name, variant),
-            },
-        }
-    }
-}
+use crate::interp_val::{apply_shl, apply_shr, check_bounds, mask_bits};
+pub use crate::interp_val::Value;
 
 /// Directly invoke a named Fang function on concrete `Value` arguments (used by `fang witness`).
 pub fn eval_call(
@@ -194,10 +130,16 @@ impl<'a> Interp<'a> {
             match stmt {
                 Stmt::Let { name, value, .. } => {
                     let v = self.eval_expr(value, env)?;
+                    if let Some(rv) = self.pending_return.take() {
+                        return Ok(Flow::Return(rv));
+                    }
                     env.insert(name.clone(), v);
                 }
                 Stmt::Assign { name, value, .. } => {
                     let v = self.eval_expr(value, env)?;
+                    if let Some(rv) = self.pending_return.take() {
+                        return Ok(Flow::Return(rv));
+                    }
                     env.insert(name.clone(), v);
                 }
                 Stmt::IndexAssign {
@@ -207,7 +149,13 @@ impl<'a> Interp<'a> {
                     ..
                 } => {
                     let idx = self.eval_expr(index, env)?.as_int()?;
+                    if let Some(rv) = self.pending_return.take() {
+                        return Ok(Flow::Return(rv));
+                    }
                     let val = self.eval_expr(value, env)?;
+                    if let Some(rv) = self.pending_return.take() {
+                        return Ok(Flow::Return(rv));
+                    }
                     let arr = env
                         .get_mut(target)
                         .ok_or_else(|| format!("unbound variable '{}'", target))?;
@@ -232,6 +180,9 @@ impl<'a> Interp<'a> {
                     ..
                 } => {
                     let val = self.eval_expr(value, env)?;
+                    if let Some(rv) = self.pending_return.take() {
+                        return Ok(Flow::Return(rv));
+                    }
                     let st = env
                         .get_mut(target)
                         .ok_or_else(|| format!("unbound variable '{}'", target))?;
@@ -283,7 +234,13 @@ impl<'a> Interp<'a> {
                 Stmt::Assume { .. } => {}
                 Stmt::Return { value, .. } => {
                     let v = match value {
-                        Some(e) => self.eval_expr(e, env)?,
+                        Some(e) => {
+                            let val = self.eval_expr(e, env)?;
+                            if let Some(rv) = self.pending_return.take() {
+                                return Ok(Flow::Return(rv));
+                            }
+                            val
+                        }
                         None => Value::Unit,
                     };
                     return Ok(Flow::Return(v));
@@ -342,6 +299,9 @@ impl<'a> Interp<'a> {
             }
             ExprKind::Binary(op, lhs, rhs) => {
                 let lv = self.eval_expr(lhs, env)?;
+                if self.pending_return.is_some() {
+                    return Ok(Value::Unit);
+                }
                 if matches!(op, BinOp::And) && !lv.as_bool()? {
                     return Ok(Value::Bool(false));
                 }
@@ -352,6 +312,9 @@ impl<'a> Interp<'a> {
                     return Ok(Value::Bool(true));
                 }
                 let rv = self.eval_expr(rhs, env)?;
+                if self.pending_return.is_some() {
+                    return Ok(Value::Unit);
+                }
                 match op {
                     BinOp::Add => {
                         if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
@@ -520,7 +483,11 @@ impl<'a> Interp<'a> {
                 }
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
-                    vals.push(self.eval_expr(a, env)?);
+                    let v = self.eval_expr(a, env)?;
+                    if self.pending_return.is_some() {
+                        return Ok(Value::Unit);
+                    }
+                    vals.push(v);
                 }
                 self.call_fn(callee, &mut vals, args, env)
             }
@@ -553,9 +520,19 @@ impl<'a> Interp<'a> {
             }
             ExprKind::Try(inner) => {
                 let v = self.eval_expr(inner, env)?;
+                if self.pending_return.is_some() {
+                    return Ok(Value::Unit);
+                }
                 match v {
-                    Value::Enum { variant, payload: Some(p), .. } if variant == "Ok" || variant == "Some" => Ok(*p),
-                    other => Err(format!("early return via '?': {:?}", other)),
+                    Value::Enum {
+                        variant,
+                        payload: Some(p),
+                        ..
+                    } if variant == "Ok" || variant == "Some" => Ok(*p),
+                    other => {
+                        self.pending_return = Some(other);
+                        Ok(Value::Unit)
+                    }
                 }
             }
             ExprKind::EnumLit {
@@ -654,6 +631,9 @@ impl<'a> Interp<'a> {
             },
             ExprKind::Cast { expr: inner, ty: target } => {
                 let v = self.eval_expr(inner, env)?;
+                if self.pending_return.is_some() {
+                    return Ok(Value::Unit);
+                }
                 if *target == Type::F64 {
                     Ok(Value::Float(v.as_float()?))
                 } else {
@@ -667,46 +647,4 @@ impl<'a> Interp<'a> {
             }
         }
     }
-}
-
-fn mask_bits(v: i128, ty: &Type) -> i128 {
-    match ty {
-        Type::U8 => (v as u8) as i128,
-        Type::U32 => (v as u32) as i128,
-        Type::I32 => (v as i32) as i128,
-        Type::U64 | Type::Usize => (v as u64) as i128,
-        Type::I64 => (v as i64) as i128,
-        _ => v,
-    }
-}
-
-fn apply_shl(v: i128, sh: u32, ty: &Type) -> i128 {
-    match ty {
-        Type::U8 => (v as u8).wrapping_shl(sh) as i128,
-        Type::U32 => (v as u32).wrapping_shl(sh) as i128,
-        Type::I32 => (v as i32).wrapping_shl(sh) as i128,
-        Type::U64 | Type::Usize => (v as u64).wrapping_shl(sh) as i128,
-        Type::I64 => (v as i64).wrapping_shl(sh) as i128,
-        _ => v.wrapping_shl(sh),
-    }
-}
-
-fn apply_shr(v: i128, sh: u32, ty: &Type) -> i128 {
-    match ty {
-        Type::U8 => (v as u8).wrapping_shr(sh) as i128,
-        Type::U32 => (v as u32).wrapping_shr(sh) as i128,
-        Type::I32 => (v as i32).wrapping_shr(sh) as i128,
-        Type::U64 | Type::Usize => (v as u64).wrapping_shr(sh) as i128,
-        Type::I64 => (v as i64).wrapping_shr(sh) as i128,
-        _ => v.wrapping_shr(sh),
-    }
-}
-
-fn check_bounds(val: i128, ty: &Type) -> Result<(), String> {
-    if let Some((min, max)) = ty.int_bounds() {
-        if val < min || val > max {
-            return Err(format!("value {} overflows {}", val, ty));
-        }
-    }
-    Ok(())
 }

@@ -385,12 +385,18 @@ impl<'a> VcGen<'a> {
                     Term::Len(Box::new(arr.clone())),
                     Term::Int(elems.len() as i128),
                 ));
-                for (i, e) in elems.iter().enumerate() {
-                    let val = self.eval_term(e, check_runtime);
-                    self.seq_facts.push(Formula::Eq(
-                        Term::Select(Box::new(arr.clone()), Box::new(Term::Int(i as i128))),
-                        val,
-                    ));
+                if elems.len() <= 16 {
+                    for (i, e) in elems.iter().enumerate() {
+                        let val = self.eval_term(e, check_runtime);
+                        self.seq_facts.push(Formula::Eq(
+                            Term::Select(Box::new(arr.clone()), Box::new(Term::Int(i as i128))),
+                            val,
+                        ));
+                    }
+                } else {
+                    for e in elems {
+                        let _ = self.eval_term(e, check_runtime);
+                    }
                 }
                 SymVal::Int(arr)
             }

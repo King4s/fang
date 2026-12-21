@@ -10,6 +10,7 @@ pub mod cert;
 pub mod eval;
 pub mod formula;
 pub mod interp;
+mod interp_val;
 pub mod json;
 pub mod lexer;
 pub mod linear;
