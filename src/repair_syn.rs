@@ -57,6 +57,9 @@ fn collect_while_edits(
 
 fn synth_decreases_from_cond(cond: &Expr) -> Option<String> {
     if let ExprKind::Binary(op, a, b) = &cond.kind {
+        if *op == BinOp::And {
+            return synth_decreases_from_cond(a).or_else(|| synth_decreases_from_cond(b));
+        }
         let sa = ast_expr_to_measure(a)?;
         let sb = ast_expr_to_measure(b)?;
         match op {

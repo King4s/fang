@@ -467,8 +467,7 @@ fn push_pair_overflow_guard(
                 out.push(format!("{} >= {} && {} <= {}", a, -half, a, half));
                 out.push(format!("{} >= {} && {} <= {}", b, -half, b, half));
             } else {
-                out.push(format!("{} <= {}", a, half));
-                out.push(format!("{} <= {}", b, half));
+                out.push(format!("{} <= {} - {}", a, hi, b));
             }
         }
         BinOp::Sub => {

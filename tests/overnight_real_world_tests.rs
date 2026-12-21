@@ -278,3 +278,32 @@ fn main() {
 "#;
     verify_and_run(src, &["4", "2", "3", "500"]);
 }
+
+#[test]
+fn repair_v4_compound_while_unsigned_add_sub_and_rem() {
+    use fang::repair::repair_source;
+
+    let cases = [
+        "#[total]\npub fn f(buf: &[i64]) -> usize { let mut i: usize = 0; while i < buf.len() && buf[i] > 0 invariant { i <= buf.len() } { i = i + 1; } i }",
+        "pub fn f(a: usize, b: usize) -> usize { a - b }",
+        "pub fn f(a: u8, b: u8) -> u8 { a + b }",
+        "pub fn f(a: u64, b: u64) -> u64 { a % b }",
+    ];
+    for src in cases {
+        let res = repair_source(src, SolverMode::Builtin);
+        assert!(
+            res.repaired,
+            "repair v4 failed:\nsrc:\n{}\npatched:\n{}\ndiags:{:?}",
+            src, res.patched_source, res.diagnostics
+        );
+        let checked = check_source(&res.patched_source).unwrap();
+        assert!(verify_program(&checked, SolverMode::Builtin).is_ok());
+    }
+    // Verify unsigned add uses exact weakest precondition (allows a=250, b=5)
+    let add_res = repair_source("pub fn f(a: u8, b: u8) -> u8 { a + b }", SolverMode::Builtin);
+    assert!(
+        add_res.patched_source.contains("a <= 255 - b"),
+        "expected exact precondition in:\n{}",
+        add_res.patched_source
+    );
+}
