@@ -226,7 +226,7 @@ fn cli_doctor_succeeds() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("rustc"));
     assert!(stdout.contains("stdlib"));
-    assert!(stdout.contains("12 modules embedded"), "stdout: {}", stdout);
+    assert!(stdout.contains("13 modules embedded"), "stdout: {}", stdout);
 }
 
 #[test]

@@ -99,7 +99,7 @@ pub fn caller(d: i64) -> i64 { helper(d) }
 #[test]
 fn all_8_stdlib_modules_verify_cleanly() {
     let mods = stdlib::list_modules();
-    assert_eq!(mods.len(), 12, "expected 12 embedded stdlib modules, got {:?}", mods);
+    assert_eq!(mods.len(), 13, "expected 13 embedded stdlib modules, got {:?}", mods);
     for name in mods {
         let src = stdlib::lookup(name).unwrap_or_else(|| panic!("missing stdlib {}", name));
         let checked =

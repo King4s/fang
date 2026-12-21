@@ -80,6 +80,7 @@ pub fn eval_call(
         line_buf: String::new(),
         steps: 0,
         max_steps: 200_000,
+        pending_return: None,
     };
     let mut env = HashMap::new();
     interp.call_fn(fn_name, &mut args, &[], &mut env)
@@ -92,6 +93,7 @@ pub fn run_main(checked: &CheckedProgram) -> Result<Vec<String>, String> {
         line_buf: String::new(),
         steps: 0,
         max_steps: 2_000_000,
+        pending_return: None,
     };
     let mut env = HashMap::new();
     let _ = interp.call_fn("main", &mut Vec::new(), &[], &mut env)?;
@@ -119,6 +121,7 @@ pub fn run_tests(checked: &CheckedProgram) -> Vec<(String, Result<(), String>)> 
             line_buf: String::new(),
             steps: 0,
             max_steps: 2_000_000,
+            pending_return: None,
         };
         let mut env = HashMap::new();
         let res = interp.call_fn(&name, &mut Vec::new(), &[], &mut env).map(|_| ());
@@ -133,6 +136,7 @@ struct Interp<'a> {
     line_buf: String,
     steps: usize,
     max_steps: usize,
+    pending_return: Option<Value>,
 }
 
 enum Flow {
@@ -166,9 +170,11 @@ impl<'a> Interp<'a> {
         for (p, v) in f.params.iter().zip(args.iter()) {
             env.insert(p.name.clone(), v.clone());
         }
+        let prev_ret = self.pending_return.take();
         let ret = match self.eval_block(&f.body, &mut env)? {
             Flow::Next(v) | Flow::Return(v) => v,
         };
+        self.pending_return = prev_ret;
         // Copy back mutated &mut slice arguments into caller environment
         for (p, aexpr) in f.params.iter().zip(arg_exprs.iter()) {
             if matches!(p.ty, Type::MutSlice(_)) {
@@ -292,11 +298,19 @@ impl<'a> Interp<'a> {
                 }
                 Stmt::Expr(e) => {
                     let _ = self.eval_expr(e, env)?;
+                    if let Some(rv) = self.pending_return.take() {
+                        return Ok(Flow::Return(rv));
+                    }
                 }
             }
         }
         if let Some(tail) = &block.tail {
-            Ok(Flow::Next(self.eval_expr(tail, env)?))
+            let v = self.eval_expr(tail, env)?;
+            if let Some(rv) = self.pending_return.take() {
+                Ok(Flow::Return(rv))
+            } else {
+                Ok(Flow::Next(v))
+            }
         } else {
             Ok(Flow::Next(Value::Unit))
         }
@@ -453,11 +467,19 @@ impl<'a> Interp<'a> {
             } => {
                 if self.eval_expr(cond, env)?.as_bool()? {
                     match self.eval_block(then_branch, env)? {
-                        Flow::Next(v) | Flow::Return(v) => Ok(v),
+                        Flow::Next(v) => Ok(v),
+                        Flow::Return(v) => {
+                            self.pending_return = Some(v.clone());
+                            Ok(v)
+                        }
                     }
                 } else if let Some(eb) = else_branch {
                     match self.eval_block(eb, env)? {
-                        Flow::Next(v) | Flow::Return(v) => Ok(v),
+                        Flow::Next(v) => Ok(v),
+                        Flow::Return(v) => {
+                            self.pending_return = Some(v.clone());
+                            Ok(v)
+                        }
                     }
                 } else {
                     Ok(Value::Unit)

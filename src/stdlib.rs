@@ -13,6 +13,7 @@ pub fn lookup(path: &str) -> Option<&'static str> {
         "std/finance.fg" => Some(STD_FINANCE),
         "std/encoding.fg" => Some(STD_ENCODING),
         "std/fixed.fg" => Some(STD_FIXED),
+        "std/crc.fg" => Some(STD_CRC),
         _ => None,
     }
 }
@@ -31,6 +32,7 @@ pub fn list_modules() -> &'static [&'static str] {
         "std/finance.fg",
         "std/encoding.fg",
         "std/fixed.fg",
+        "std/crc.fg",
     ]
 }
 
@@ -451,5 +453,60 @@ pub fn q16_clamp(x: i64, lo: i64, hi: i64) -> i64
     } else {
         x
     }
+}
+"#;
+
+const STD_CRC: &str = r#"// Verified checksum & CRC helpers (Fang std/crc.fg)
+#[total]
+pub fn fletcher16(buf: &[u8]) -> u64
+    requires { buf.len() <= 4096 }
+    ensures { result <= 65535 }
+{
+    let mut sum1: u64 = 0;
+    let mut sum2: u64 = 0;
+    let mut i: usize = 0;
+    while i < buf.len()
+        invariant { i <= buf.len() && sum1 < 255 && sum2 < 255 }
+        decreases { buf.len() - i }
+    {
+        sum1 = (sum1 + (buf[i] as u64)) % 255;
+        sum2 = (sum2 + sum1) % 255;
+        i = i + 1;
+    }
+    (sum2 * 256) + sum1
+}
+
+#[total]
+pub fn crc8_xor_step(acc: u8, b: u8) -> u8 {
+    let mut x: u8 = acc ^ b;
+    let mut j: usize = 0;
+    while j < 8
+        invariant { j <= 8 }
+        decreases { 8 - j }
+    {
+        if (x & 128) != 0 {
+            x = ((x & 127) << 1) ^ 0x07;
+        } else {
+            x = (x & 127) << 1;
+        }
+        j = j + 1;
+    }
+    x
+}
+
+#[total]
+pub fn crc8_slice(buf: &[u8]) -> u8
+    requires { buf.len() <= 4096 }
+{
+    let mut crc: u8 = 0;
+    let mut i: usize = 0;
+    while i < buf.len()
+        invariant { i <= buf.len() }
+        decreases { buf.len() - i }
+    {
+        crc = crc8_xor_step(crc, buf[i]);
+        i = i + 1;
+    }
+    crc
 }
 "#;

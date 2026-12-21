@@ -74,18 +74,30 @@ impl<'a> VcGen<'a> {
                 let base_pcs = self.path_conds.clone();
 
                 self.path_conds.push(c.clone());
+                let then_base_len = self.path_conds.len();
                 let then_term = self.terminated;
                 let then_val = self.eval_block(then_branch);
                 let then_env = self.env.clone();
                 let then_terminated = self.terminated;
+                let then_added: Vec<Formula> = if !then_terminated && self.path_conds.len() > then_base_len {
+                    self.path_conds[then_base_len..].to_vec()
+                } else {
+                    Vec::new()
+                };
 
                 self.env = base_env.clone();
                 self.path_conds = base_pcs.clone();
                 self.terminated = then_term;
                 self.path_conds.push(Formula::not(c.clone()));
+                let else_base_len = self.path_conds.len();
                 let else_val = else_branch.as_ref().and_then(|eb| self.eval_block(eb));
                 let else_env = self.env.clone();
                 let else_terminated = self.terminated;
+                let else_added: Vec<Formula> = if !else_terminated && self.path_conds.len() > else_base_len {
+                    self.path_conds[else_base_len..].to_vec()
+                } else {
+                    Vec::new()
+                };
 
                 self.path_conds = base_pcs;
                 self.env = base_env;
@@ -94,12 +106,25 @@ impl<'a> VcGen<'a> {
                 if then_terminated && !else_terminated {
                     self.env = else_env;
                     self.path_conds.push(Formula::not(c));
+                    self.path_conds.extend(else_added);
                     return else_val.unwrap_or(SymVal::Int(Term::Int(0)));
                 }
                 if else_terminated && !then_terminated {
                     self.env = then_env;
                     self.path_conds.push(c);
+                    self.path_conds.extend(then_added);
                     return then_val.unwrap_or(SymVal::Int(Term::Int(0)));
+                }
+
+                if !then_added.is_empty() {
+                    self.path_conds
+                        .push(Formula::implies(c.clone(), Formula::and_all(then_added)));
+                }
+                if !else_added.is_empty() {
+                    self.path_conds.push(Formula::implies(
+                        Formula::not(c.clone()),
+                        Formula::and_all(else_added),
+                    ));
                 }
 
                 let keys: Vec<String> = self.env.keys().cloned().collect();
@@ -356,13 +381,13 @@ impl<'a> VcGen<'a> {
             ExprKind::ArrayLit(elems) => {
                 let name = self.fresh_name("arr");
                 let arr = Term::Var(name);
-                self.path_conds.push(Formula::Eq(
+                self.seq_facts.push(Formula::Eq(
                     Term::Len(Box::new(arr.clone())),
                     Term::Int(elems.len() as i128),
                 ));
                 for (i, e) in elems.iter().enumerate() {
                     let val = self.eval_term(e, check_runtime);
-                    self.path_conds.push(Formula::Eq(
+                    self.seq_facts.push(Formula::Eq(
                         Term::Select(Box::new(arr.clone()), Box::new(Term::Int(i as i128))),
                         val,
                     ));
@@ -373,7 +398,7 @@ impl<'a> VcGen<'a> {
                 let sym = Term::Var(self.fresh_name(name));
                 for (fname, fexpr) in fields {
                     let val = self.eval_term(fexpr, check_runtime);
-                    self.path_conds.push(Formula::Eq(
+                    self.seq_facts.push(Formula::Eq(
                         Term::Field(Box::new(sym.clone()), fname.clone()),
                         val,
                     ));
