@@ -4,13 +4,13 @@
 
 ## Versioning Policy
 
-- **Always use date-and-time CalVer (`YYYY.M.D+HHMM`, e.g. `2026.12.21+0241`).** Never bump major/minor SemVer.
+- **Always use date-and-time CalVer (`YYYY.M.D+HHMM`, e.g. `2026.12.21+0950`).** Never bump major/minor SemVer.
 
 ## Commands (Any AI Agent)
 
 - Drop universal AI configs into any project: `fang agent-setup [dir]` (generates `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `skills/fang/SKILL.md`)
 - Verify (incremental JSON + `fix_hint`): `fang check [file.fg] --cache --format json`
-- Auto-repair missing preconditions (v2 iterative + casts + caller preconditions): `fang repair <file.fg> [--apply] --format json`
+- Auto-repair missing preconditions (v4 iterative + casts + compound `while` decreases + caller preconditions): `fang repair <file.fg> [--apply] --format json`
 - Executable counterexample witnesses + `#[test]` repros: `fang witness <file.fg> --format json`
 - Performance benchmark: `fang bench [file.fg] --format json`
 - Locked version-to-version scorecard: `fang eval [--format json] [--record [file]] [--compare [file]]`

@@ -6,6 +6,45 @@ on:
   pull_request:
 
 jobs:
+  invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check zero external dependencies in Cargo.toml
+        run: |
+          python3 - <<'PY'
+          import sys
+          with open("Cargo.toml", "r", encoding="utf-8") as f:
+              text = f.read()
+          if "[dependencies]" not in text:
+              sys.exit("Missing [dependencies] section in Cargo.toml")
+          after = text.split("[dependencies]", 1)[1]
+          for raw in after.splitlines():
+              line = raw.split("#", 1)[0].strip()
+              if not line:
+                  continue
+              if line.startswith("["):
+                  break
+              sys.exit(f"External dependency not allowed in root Cargo.toml: {line}")
+          print("OK: 0 external dependencies")
+          PY
+      - name: Check all src/*.rs files are <= 750 lines
+        run: |
+          python3 - <<'PY'
+          import glob, sys
+          bad = []
+          for path in sorted(glob.glob("src/*.rs")):
+              with open(path, "r", encoding="utf-8") as f:
+                  count = sum(1 for _ in f)
+              if count > 750:
+                  bad.append((path, count))
+          if bad:
+              for path, count in bad:
+                  print(f"TOO LARGE: {path} ({count} lines > 750)")
+              sys.exit(1)
+          print("OK: all src/*.rs files <= 750 lines")
+          PY
+
   test:
     strategy:
       matrix:
@@ -18,33 +57,70 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Run full test and soundness fuzz suite
         run: cargo test
+      - name: Build release binary
+        run: cargo build --release --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
       - name: Toolchain doctor
-        run: cargo run -- doctor
+        run: cargo run --release -- doctor
+      - name: Run locked evaluation scorecard (0 soundness bugs)
+        shell: python
+        run: |
+          import json, subprocess, sys
+          bin_path = r"target\release\fang.exe" if sys.platform == "win32" else "./target/release/fang"
+          out = subprocess.check_output([bin_path, "eval", "--format", "json"], text=True)
+          data = json.loads(out)
+          print(json.dumps({
+              "version": data["version"],
+              "proof": f"{data['proof_passed']}/{data['proof_total']}",
+              "repair": f"{data['repair_passed']}/{data['repair_total']}",
+              "real_world": f"{data.get('real_world_passed')}/{data.get('real_world_total')}",
+              "witness": f"{data['witness_confirmed']}/{data['witness_total']}",
+              "soundness_bugs": data["soundness_bugs"],
+              "cold_prove_us": data["cold_prove_us"],
+              "batch_ops_per_sec": data["batch_ops_per_sec"],
+          }, indent=2))
+          assert data["soundness_bugs"] == 0, "Soundness bug detected!"
+          assert data["proof_passed"] == data["proof_total"], "Proof regression detected!"
+          assert data["repair_passed"] == data["repair_total"], "Auto-repair regression detected!"
+          assert data["witness_confirmed"] == data["witness_total"], "Witness regression detected!"
       - name: Verify examples
+        shell: bash
         run: |
-          cargo run -- check examples/clamp.fg --format json
-          cargo run -- check examples/safe_slice.fg --format json
-          cargo run -- check examples/binary_search.fg --format json
-          cargo run -- check examples/buffer_clamp.fg --format json
-          cargo run -- check examples/checksum.fg --format json
-          cargo run -- check examples/option_search.fg --format json
-          cargo run -- check examples/v1_showcase.fg --format json
-          cargo run -- check examples/multi_file/src/main.fg --format json
+          FANG=./target/release/fang
+          [ -f ./target/release/fang.exe ] && FANG=./target/release/fang.exe
+          for ex in \
+            examples/clamp.fg \
+            examples/safe_slice.fg \
+            examples/binary_search.fg \
+            examples/buffer_clamp.fg \
+            examples/checksum.fg \
+            examples/option_search.fg \
+            examples/v1_showcase.fg \
+            examples/multi_file/src/main.fg; do
+            "$FANG" check "$ex" --format json
+          done
       - name: Run verified #[test] examples
+        shell: bash
         run: |
-          cargo run -- test examples/buffer_clamp.fg
-          cargo run -- test examples/checksum.fg
-          cargo run -- test examples/option_search.fg
-          cargo run -- test examples/v1_showcase.fg
-          cargo run -- test examples/multi_file/src/main.fg
+          FANG=./target/release/fang
+          [ -f ./target/release/fang.exe ] && FANG=./target/release/fang.exe
+          for ex in \
+            examples/buffer_clamp.fg \
+            examples/checksum.fg \
+            examples/option_search.fg \
+            examples/v1_showcase.fg \
+            examples/multi_file/src/main.fg; do
+            "$FANG" test "$ex"
+          done
       - name: Generate cross-language bindings and proof certificate
+        shell: bash
         run: |
-          cargo run -- bindgen examples/clamp.fg --lang c -o target/bind_c
-          cargo run -- bindgen examples/clamp.fg --lang ts -o target/bind_ts
-          cargo run -- bindgen examples/clamp.fg --lang js -o target/bind_js
-          cargo run -- bindgen examples/clamp.fg --lang python -o target/bind_py
-          cargo run -- bindgen examples/clamp.fg --lang go -o target/bind_go
-          cargo run -- bindgen examples/clamp.fg --lang rust -o target/bind_rs
-          cargo run -- bindgen examples/clamp.fg --lang schema -o target/bind_schema
-          cargo run -- cert examples/clamp.fg -o target/clamp.cert.json
-          cargo run -- cert --verify target/clamp.cert.json
+          FANG=./target/release/fang
+          [ -f ./target/release/fang.exe ] && FANG=./target/release/fang.exe
+          for lang in c ts js python go rust schema; do
+            "$FANG" bindgen examples/clamp.fg --lang "$lang" -o "target/bind_${lang}"
+          done
+          "$FANG" cert examples/clamp.fg -o target/clamp.cert.json
+          "$FANG" cert --verify target/clamp.cert.json
