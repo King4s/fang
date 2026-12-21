@@ -111,6 +111,8 @@ fn type_mangle_part(ty: &Type) -> String {
         Type::U64 => "u64".into(),
         Type::I32 => "i32".into(),
         Type::U32 => "u32".into(),
+        Type::I16 => "i16".into(),
+        Type::U16 => "u16".into(),
         Type::U8 => "u8".into(),
         Type::Usize => "usize".into(),
         Type::F64 => "f64".into(),

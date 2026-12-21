@@ -1,4 +1,4 @@
-use crate::ast::{BinOp, Block, Diagnostic, Expr, ExprKind, MatchArm, MatchPattern, Span, UnOp};
+use crate::ast::{BinOp, Block, Diagnostic, Expr, ExprKind, MatchArm, MatchPattern, Span, Type, UnOp};
 use crate::lexer::TokenKind;
 use crate::parser::Parser;
 
@@ -537,6 +537,75 @@ impl Parser {
                 "E0110",
                 format!("unexpected token {:?} in expression", tok.kind),
                 tok.span,
+            )),
+        }
+    }
+
+    pub(crate) fn parse_type(&mut self) -> Result<Type, Diagnostic> {
+        match self.peek_kind().clone() {
+            TokenKind::Amp => {
+                self.advance();
+                if self.eat(&TokenKind::Mut) {
+                    self.expect(TokenKind::LBracket, "'['")?;
+                    let inner = self.parse_type()?;
+                    self.expect(TokenKind::RBracket, "']'")?;
+                    Ok(Type::MutSlice(Box::new(inner)))
+                } else if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "str") {
+                    self.advance();
+                    Ok(Type::Str)
+                } else {
+                    self.expect(TokenKind::LBracket, "'[' or 'str'")?;
+                    let inner = self.parse_type()?;
+                    self.expect(TokenKind::RBracket, "']'")?;
+                    Ok(Type::Slice(Box::new(inner)))
+                }
+            }
+            TokenKind::LBracket => {
+                self.advance();
+                let inner = self.parse_type()?;
+                self.expect(TokenKind::Semi, "';'")?;
+                let n = match self.advance().kind {
+                    TokenKind::Int(v) if v >= 0 => v as usize,
+                    other => {
+                        return Err(Diagnostic::error(
+                            "E0106",
+                            format!("expected non-negative array length, found {:?}", other),
+                            self.peek().span,
+                        ));
+                    }
+                };
+                self.expect(TokenKind::RBracket, "']'")?;
+                Ok(Type::Array(Box::new(inner), n))
+            }
+            TokenKind::LParen => {
+                self.advance();
+                self.expect(TokenKind::RParen, "')'")?;
+                Ok(Type::Unit)
+            }
+            TokenKind::Ident(name) => {
+                self.advance();
+                if self.eat(&TokenKind::Lt) {
+                    let mut type_args = Vec::new();
+                    while *self.peek_kind() != TokenKind::Gt && *self.peek_kind() != TokenKind::Eof {
+                        type_args.push(self.parse_type()?);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::Gt, "'>'")?;
+                    if name == "Vec" && type_args.len() == 1 {
+                        Ok(Type::Vec(Box::new(type_args.remove(0))))
+                    } else {
+                        Ok(Type::Generic(name, type_args))
+                    }
+                } else {
+                    Ok(Type::from_name(&name).unwrap_or(Type::Struct(name)))
+                }
+            }
+            _ => Err(Diagnostic::error(
+                "E0107",
+                format!("expected type, found {:?}", self.peek_kind()),
+                self.peek().span,
             )),
         }
     }

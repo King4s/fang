@@ -52,6 +52,7 @@ pub fn load_program_from_file(entry: &Path) -> Result<LoadedProgram, Vec<Diagnos
         next_id: 1,
         merged: Program {
             imports: Vec::new(),
+            consts: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
             specs: Vec::new(),
@@ -140,6 +141,7 @@ impl Loader {
             }
         }
 
+        self.merged.consts.extend(prog.consts);
         self.merged.structs.extend(prog.structs);
         self.merged.enums.extend(prog.enums);
         self.merged.specs.extend(prog.specs);
@@ -166,7 +168,8 @@ impl Loader {
         self.files.push((name.to_string(), source.to_string()));
         match parse_source_with_ids(source, file_id, &mut self.next_id) {
             Ok(prog) => {
-                self.merged.structs.extend(prog.structs);
+                self.merged.consts.extend(prog.consts);
+        self.merged.structs.extend(prog.structs);
                 self.merged.enums.extend(prog.enums);
                 self.merged.specs.extend(prog.specs);
                 self.merged.functions.extend(prog.functions);

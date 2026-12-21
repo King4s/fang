@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Block, CheckedProgram, Diagnostic, EnumDef, Function, Program, Span, SpecFn, Stmt, StructDef,
-    Type,
+    Block, CheckedProgram, ConstDef, Diagnostic, EnumDef, Function, Program, Span, SpecFn, Stmt,
+    StructDef, Type,
 };
 use crate::borrow::check_borrows;
 use crate::mono::monomorphize;
@@ -17,6 +17,7 @@ pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>
 
     let mut tc = TypeChecker {
         expr_types: HashMap::new(),
+        const_map: HashMap::new(),
         struct_map: HashMap::new(),
         enum_map: HashMap::new(),
         spec_map: HashMap::new(),
@@ -36,6 +37,7 @@ pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>
         let checked = CheckedProgram {
             program,
             expr_types: tc.expr_types,
+            const_map: tc.const_map,
             struct_map: tc.struct_map,
             enum_map: tc.enum_map,
             spec_map: tc.spec_map,
@@ -62,6 +64,7 @@ pub(crate) struct Binding {
 
 pub(crate) struct TypeChecker {
     pub(crate) expr_types: HashMap<usize, Type>,
+    pub(crate) const_map: HashMap<String, ConstDef>,
     pub(crate) struct_map: HashMap<String, StructDef>,
     pub(crate) enum_map: HashMap<String, EnumDef>,
     pub(crate) spec_map: HashMap<String, SpecFn>,
@@ -101,6 +104,23 @@ impl TypeChecker {
                 self.enum_map.insert(e.name.clone(), e.clone());
             }
         }
+        for c in &program.consts {
+            if self.const_map.contains_key(&c.name) {
+                self.errors.push(Diagnostic::error(
+                    "E0201",
+                    format!("duplicate const '{}'", c.name),
+                    c.span,
+                ));
+            } else {
+                self.validate_type(&c.ty, c.span);
+                self.scopes.clear();
+                self.push_scope();
+                let vty = self.check_expr(&c.value, Some(&c.ty));
+                self.expect_type(&vty, &c.ty, c.value.span, "const initializer");
+                self.pop_scope();
+                self.const_map.insert(c.name.clone(), c.clone());
+            }
+        }
         for sp in &program.specs {
             if self.spec_map.contains_key(&sp.name) {
                 self.errors.push(Diagnostic::error(
@@ -138,6 +158,23 @@ impl TypeChecker {
             }
         }
 
+        for c in &program.consts {
+            if self.const_map.contains_key(&c.name) {
+                self.errors.push(Diagnostic::error(
+                    "E0201",
+                    format!("duplicate const '{}'", c.name),
+                    c.span,
+                ));
+            } else {
+                self.validate_type(&c.ty, c.span);
+                self.scopes.clear();
+                self.push_scope();
+                let vty = self.check_expr(&c.value, Some(&c.ty));
+                self.expect_type(&vty, &c.ty, c.value.span, "const initializer");
+                self.pop_scope();
+                self.const_map.insert(c.name.clone(), c.clone());
+            }
+        }
         for sp in &program.specs {
             self.check_spec_fn(sp);
         }

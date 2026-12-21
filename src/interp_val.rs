@@ -75,6 +75,8 @@ impl Value {
 pub(crate) fn mask_bits(v: i128, ty: &Type) -> i128 {
     match ty {
         Type::U8 => (v as u8) as i128,
+        Type::U16 => (v as u16) as i128,
+        Type::I16 => (v as i16) as i128,
         Type::U32 => (v as u32) as i128,
         Type::I32 => (v as i32) as i128,
         Type::U64 | Type::Usize => (v as u64) as i128,
@@ -86,6 +88,8 @@ pub(crate) fn mask_bits(v: i128, ty: &Type) -> i128 {
 pub(crate) fn apply_shl(v: i128, sh: u32, ty: &Type) -> i128 {
     match ty {
         Type::U8 => (v as u8).wrapping_shl(sh) as i128,
+        Type::U16 => (v as u16).wrapping_shl(sh) as i128,
+        Type::I16 => (v as i16).wrapping_shl(sh) as i128,
         Type::U32 => (v as u32).wrapping_shl(sh) as i128,
         Type::I32 => (v as i32).wrapping_shl(sh) as i128,
         Type::U64 | Type::Usize => (v as u64).wrapping_shl(sh) as i128,
@@ -97,6 +101,8 @@ pub(crate) fn apply_shl(v: i128, sh: u32, ty: &Type) -> i128 {
 pub(crate) fn apply_shr(v: i128, sh: u32, ty: &Type) -> i128 {
     match ty {
         Type::U8 => (v as u8).wrapping_shr(sh) as i128,
+        Type::U16 => (v as u16).wrapping_shr(sh) as i128,
+        Type::I16 => (v as i16).wrapping_shr(sh) as i128,
         Type::U32 => (v as u32).wrapping_shr(sh) as i128,
         Type::I32 => (v as i32).wrapping_shr(sh) as i128,
         Type::U64 | Type::Usize => (v as u64).wrapping_shr(sh) as i128,

@@ -102,6 +102,16 @@ impl<'a> CEmitter<'a> {
         self.line("#include <math.h>");
         self.out.push('\n');
 
+        for c in &self.checked.program.consts {
+            if let Type::Array(elem, n) = &c.ty {
+                if let ExprKind::ArrayLit(es) = &c.value.kind {
+                    let vals: Vec<String> = es.iter().map(|e| self.fmt_expr(e)).collect();
+                    self.line(&format!("static const {} {}[{}] = {{{}}};", c_type(elem), c.name, n, vals.join(", ")));
+                    continue;
+                }
+            }
+            self.line(&format!("static const {} {} = {};", c_type(&c.ty), c.name, self.fmt_expr(&c.value)));
+        }
         for s in &self.checked.program.structs {
             self.emit_struct(s);
         }
@@ -373,6 +383,8 @@ pub fn c_type(ty: &Type) -> &'static str {
         Type::U64 => "uint64_t",
         Type::I32 => "int32_t",
         Type::U32 => "uint32_t",
+        Type::I16 => "int16_t",
+        Type::U16 => "uint16_t",
         Type::U8 => "uint8_t",
         Type::Usize => "size_t",
         Type::F64 => "double",

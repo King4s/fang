@@ -11,6 +11,7 @@ pub enum TokenKind {
     // Keywords
     Fn,
     Pub,
+    Const,
     Spec,
     Struct,
     Enum,
@@ -370,6 +371,7 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
             let kind = match word {
                 "fn" => TokenKind::Fn,
                 "pub" => TokenKind::Pub,
+                "const" => TokenKind::Const,
                 "spec" => TokenKind::Spec,
                 "struct" => TokenKind::Struct,
                 "enum" => TokenKind::Enum,

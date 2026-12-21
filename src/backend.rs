@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::ast::{CheckedProgram, EnumDef, Function, Stmt, StructDef, Type};
+use crate::ast::{CheckedProgram, ConstDef, EnumDef, Expr, ExprKind, Function, Stmt, StructDef, Type};
 use crate::backend_expr::{expr_uses_spec, rust_type};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,32 +255,57 @@ impl<'a> RustEmitter<'a> {
         self.line("#![allow(unused_unsafe, dead_code, unused_variables, unused_mut, non_snake_case, unused_parens)]");
         self.out.push('\n');
 
-        if self.wasm_mode {
-            self.line("fn __fang_read_i64() -> i64 { 0 }");
-            self.line("fn __fang_read_line() -> String { String::new() }");
-            self.line("fn __fang_fs_read(_p: &str) -> String { String::new() }");
-            self.line("fn __fang_fs_write(_p: &str, _d: &str) -> bool { false }\n");
-        } else {
-            self.line("fn __fang_read_i64() -> i64 {");
-            self.indent += 1;
-            self.line("use std::io::{self, Write};");
-            self.line("let _ = io::stdout().flush();");
-            self.line("let mut buf = String::new();");
-            self.line("if io::stdin().read_line(&mut buf).is_err() { return 0; }");
-            self.line("buf.trim().parse::<i64>().unwrap_or(0)");
-            self.indent -= 1;
-            self.line("}");
-            self.line("fn __fang_read_line() -> String {");
-            self.indent += 1;
-            self.line("let mut buf = String::new();");
-            self.line("let _ = std::io::stdin().read_line(&mut buf);");
-            self.line("buf.trim_end().to_string()");
-            self.indent -= 1;
-            self.line("}");
-            self.line("fn __fang_fs_read(p: &str) -> String { std::fs::read_to_string(p).unwrap_or_default() }");
-            self.line("fn __fang_fs_write(p: &str, d: &str) -> bool { std::fs::write(p, d).is_ok() }\n");
+        let (uses_read_i64, uses_read_line, uses_fs_read, uses_fs_write) =
+            io_helper_usage(self.checked);
+        if uses_read_i64 {
+            if self.wasm_mode {
+                self.line("fn __fang_read_i64() -> i64 { 0 }");
+            } else {
+                self.line("fn __fang_read_i64() -> i64 {");
+                self.indent += 1;
+                self.line("use std::io::{self, Write};");
+                self.line("let _ = io::stdout().flush();");
+                self.line("let mut buf = String::new();");
+                self.line("if io::stdin().read_line(&mut buf).is_err() { return 0; }");
+                self.line("buf.trim().parse::<i64>().unwrap_or(0)");
+                self.indent -= 1;
+                self.line("}");
+            }
+        }
+        if uses_read_line {
+            if self.wasm_mode {
+                self.line("fn __fang_read_line() -> String { String::new() }");
+            } else {
+                self.line("fn __fang_read_line() -> String {");
+                self.indent += 1;
+                self.line("let mut buf = String::new();");
+                self.line("let _ = std::io::stdin().read_line(&mut buf);");
+                self.line("buf.trim_end().to_string()");
+                self.indent -= 1;
+                self.line("}");
+            }
+        }
+        if uses_fs_read {
+            if self.wasm_mode {
+                self.line("fn __fang_fs_read(_p: &str) -> String { String::new() }");
+            } else {
+                self.line("fn __fang_fs_read(p: &str) -> String { std::fs::read_to_string(p).unwrap_or_default() }");
+            }
+        }
+        if uses_fs_write {
+            if self.wasm_mode {
+                self.line("fn __fang_fs_write(_p: &str, _d: &str) -> bool { false }");
+            } else {
+                self.line("fn __fang_fs_write(p: &str, d: &str) -> bool { std::fs::write(p, d).is_ok() }");
+            }
+        }
+        if uses_read_i64 || uses_read_line || uses_fs_read || uses_fs_write {
+            self.out.push('\n');
         }
 
+        for c in &self.checked.program.consts {
+            self.emit_const(c);
+        }
         for s in &self.checked.program.structs {
             self.emit_struct(s);
         }
@@ -311,6 +336,17 @@ impl<'a> RustEmitter<'a> {
             self.indent -= 1;
             self.line("}");
         }
+    }
+
+    fn emit_const(&mut self, c: &ConstDef) {
+        let vis = if c.is_pub { "pub " } else { "" };
+        self.line(&format!(
+            "{}const {}: {} = {};",
+            vis,
+            c.name,
+            rust_type(&c.ty),
+            self.fmt_expr(&c.value)
+        ));
     }
 
     fn emit_struct(&mut self, s: &StructDef) {
@@ -465,5 +501,103 @@ impl<'a> RustEmitter<'a> {
                 self.line(&format!("{};", s));
             }
         }
+    }
+}
+
+fn io_helper_usage(checked: &CheckedProgram) -> (bool, bool, bool, bool) {
+    let mut flags = (false, false, false, false);
+    for f in &checked.program.functions {
+        walk_block_io(&f.body, &mut flags);
+    }
+    flags
+}
+
+fn walk_block_io(b: &crate::ast::Block, flags: &mut (bool, bool, bool, bool)) {
+    for s in &b.stmts {
+        match s {
+            Stmt::Let { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::FieldAssign { value, .. }
+            | Stmt::Expr(value)
+            | Stmt::Print { expr: value, .. } => walk_expr_io(value, flags),
+            Stmt::IndexAssign { index, value, .. } => {
+                walk_expr_io(index, flags);
+                walk_expr_io(value, flags);
+            }
+            Stmt::For { start, end, body, .. } => {
+                walk_expr_io(start, flags);
+                walk_expr_io(end, flags);
+                walk_block_io(body, flags);
+            }
+            Stmt::While { cond, body, .. } => {
+                walk_expr_io(cond, flags);
+                walk_block_io(body, flags);
+            }
+            Stmt::Return { value: Some(v), .. } => walk_expr_io(v, flags),
+            _ => {}
+        }
+    }
+    if let Some(t) = &b.tail {
+        walk_expr_io(t, flags);
+    }
+}
+
+fn walk_expr_io(e: &Expr, flags: &mut (bool, bool, bool, bool)) {
+    match &e.kind {
+        ExprKind::Call { callee, args } => {
+            match callee.as_str() {
+                "read_i64" => flags.0 = true,
+                "read_line" => flags.1 = true,
+                "fs_read" => flags.2 = true,
+                "fs_write" => flags.3 = true,
+                _ => {}
+            }
+            for a in args {
+                walk_expr_io(a, flags);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            walk_expr_io(receiver, flags);
+            for a in args {
+                walk_expr_io(a, flags);
+            }
+        }
+        ExprKind::Binary(_, a, b) => {
+            walk_expr_io(a, flags);
+            walk_expr_io(b, flags);
+        }
+        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::Try(a) | ExprKind::Cast { expr: a, .. } => {
+            walk_expr_io(a, flags);
+        }
+        ExprKind::If { cond, then_branch, else_branch } => {
+            walk_expr_io(cond, flags);
+            walk_block_io(then_branch, flags);
+            if let Some(eb) = else_branch {
+                walk_block_io(eb, flags);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            walk_expr_io(scrutinee, flags);
+            for arm in arms {
+                walk_expr_io(&arm.body, flags);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            walk_expr_io(base, flags);
+            walk_expr_io(index, flags);
+        }
+        ExprKind::FieldAccess { base, .. } => walk_expr_io(base, flags),
+        ExprKind::ArrayLit(es) => {
+            for a in es {
+                walk_expr_io(a, flags);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, a) in fields {
+                walk_expr_io(a, flags);
+            }
+        }
+        ExprKind::EnumLit { payload: Some(p), .. } => walk_expr_io(p, flags),
+        _ => {}
     }
 }

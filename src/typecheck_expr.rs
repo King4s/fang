@@ -31,6 +31,8 @@ impl TypeChecker {
             ExprKind::Var(name) => {
                 if let Some(b) = self.lookup(name) {
                     b.ty.clone()
+                } else if let Some(c) = self.const_map.get(name) {
+                    c.ty.clone()
                 } else {
                     self.errors.push(Diagnostic::error(
                         "E0214",

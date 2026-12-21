@@ -101,11 +101,27 @@ fn emit_rust_bindings(
         output_path: out_dir.join(stem),
     };
     let raw = RustNativeBackend.emit_source(checked, &opts);
-    let cleaned: String = raw
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("#![allow("))
-        .map(|l| format!("{}\n", l))
+    let test_names: Vec<&str> = checked
+        .program
+        .functions
+        .iter()
+        .filter(|f| f.attrs.test)
+        .map(|f| f.name.as_str())
         .collect();
+    let mut cleaned = String::new();
+    for l in raw.lines() {
+        if l.trim_start().starts_with("#![allow(") {
+            continue;
+        }
+        let trimmed = l.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("fn ") {
+            if test_names.iter().any(|tn| rest.starts_with(&format!("{}(", tn))) {
+                cleaned.push_str("#[cfg(test)]\n#[test]\n");
+            }
+        }
+        cleaned.push_str(l);
+        cleaned.push('\n');
+    }
     fs::write(&rs_path, cleaned).map_err(|e| e.to_string())?;
     Ok(vec![rs_path])
 }
@@ -443,6 +459,8 @@ fn go_type(ty: &Type) -> &'static str {
         Type::U64 => "uint64",
         Type::I32 => "int32",
         Type::U32 => "uint32",
+        Type::I16 => "int16",
+        Type::U16 => "uint16",
         Type::U8 => "uint8",
         Type::Usize => "uint",
         Type::F64 => "float64",
@@ -457,6 +475,8 @@ fn go_cgo_type(ty: &Type) -> &'static str {
         Type::U64 => "uint64_t",
         Type::I32 => "int32_t",
         Type::U32 => "uint32_t",
+        Type::I16 => "int16_t",
+        Type::U16 => "uint16_t",
         Type::U8 => "uint8_t",
         Type::Usize => "size_t",
         Type::F64 => "double",
@@ -480,6 +500,8 @@ fn ctypes_type(ty: &Type) -> &'static str {
         Type::U64 => "ctypes.c_uint64",
         Type::I32 => "ctypes.c_int32",
         Type::U32 => "ctypes.c_uint32",
+        Type::I16 => "ctypes.c_int16",
+        Type::U16 => "ctypes.c_uint16",
         Type::U8 => "ctypes.c_uint8",
         Type::Usize => "ctypes.c_size_t",
         Type::F64 => "ctypes.c_double",

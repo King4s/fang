@@ -126,6 +126,36 @@ impl<'a> VcGen<'a> {
         self.result_val = None;
         self.terminated = false;
 
+        for c in &self.checked.program.consts {
+            self.var_types.insert(c.name.clone(), c.ty.clone());
+            let val = match &c.ty {
+                Type::Bool => {
+                    let b = self.eval_formula(&c.value, false);
+                    let atom = Formula::Atom(c.name.clone());
+                    self.path_conds.push(Formula::Implies(Box::new(atom.clone()), Box::new(b.clone())));
+                    self.path_conds.push(Formula::Implies(Box::new(b), Box::new(atom.clone())));
+                    SymVal::Bool(atom)
+                }
+                _ => {
+                    let t = Term::Var(c.name.clone());
+                    self.assume_type_bounds(&t, &c.ty);
+                    let init = self.eval_expr(&c.value, false);
+                    if let SymVal::Int(it) = &init {
+                        if !c.ty.is_seq() {
+                            self.path_conds.push(Formula::Eq(t.clone(), it.clone()));
+                        } else {
+                            self.path_conds.push(Formula::Eq(
+                                Term::Len(Box::new(t.clone())),
+                                Term::Len(Box::new(it.clone())),
+                            ));
+                        }
+                    }
+                    SymVal::Int(t)
+                }
+            };
+            self.env.insert(c.name.clone(), val);
+        }
+
         for p in &f.params {
             self.var_types.insert(p.name.clone(), p.ty.clone());
             let val = match &p.ty {

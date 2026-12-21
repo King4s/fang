@@ -107,6 +107,10 @@ impl<'a> Interp<'a> {
             .ok_or_else(|| format!("function '{}' not found", name))?
             .clone();
         let mut env = HashMap::new();
+        for c in &self.checked.program.consts {
+            let v = self.eval_expr(&c.value, &mut env)?;
+            env.insert(c.name.clone(), v);
+        }
         for (p, v) in f.params.iter().zip(args.iter()) {
             env.insert(p.name.clone(), v.clone());
         }

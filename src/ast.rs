@@ -118,6 +118,8 @@ pub enum Type {
     U64,
     I32,
     U32,
+    I16,
+    U16,
     U8,
     Usize,
     F64,
@@ -142,6 +144,8 @@ impl Type {
             Type::U64 | Type::Usize => Some((0, u64::MAX as i128)),
             Type::I32 => Some((i32::MIN as i128, i32::MAX as i128)),
             Type::U32 => Some((0, u32::MAX as i128)),
+            Type::I16 => Some((i16::MIN as i128, i16::MAX as i128)),
+            Type::U16 => Some((0, u16::MAX as i128)),
             Type::U8 => Some((0, u8::MAX as i128)),
             _ => None,
         }
@@ -151,6 +155,7 @@ impl Type {
     pub fn bit_width(&self) -> Option<i128> {
         match self {
             Type::U8 => Some(8),
+            Type::I16 | Type::U16 => Some(16),
             Type::I32 | Type::U32 => Some(32),
             Type::I64 | Type::U64 | Type::Usize => Some(64),
             _ => None,
@@ -174,11 +179,11 @@ impl Type {
     }
 
     pub fn is_signed(&self) -> bool {
-        matches!(self, Type::I64 | Type::I32)
+        matches!(self, Type::I64 | Type::I32 | Type::I16)
     }
 
     pub fn is_unsigned(&self) -> bool {
-        matches!(self, Type::U64 | Type::U32 | Type::U8 | Type::Usize)
+        matches!(self, Type::U64 | Type::U32 | Type::U16 | Type::U8 | Type::Usize)
     }
 
     pub fn is_seq(&self) -> bool {
@@ -204,6 +209,8 @@ impl Type {
                 | Type::U64
                 | Type::I32
                 | Type::U32
+                | Type::I16
+                | Type::U16
                 | Type::U8
                 | Type::Usize
                 | Type::F64
@@ -218,6 +225,8 @@ impl Type {
             "u64" => Some(Type::U64),
             "i32" => Some(Type::I32),
             "u32" => Some(Type::U32),
+            "i16" => Some(Type::I16),
+            "u16" => Some(Type::U16),
             "u8" => Some(Type::U8),
             "usize" => Some(Type::Usize),
             "f64" => Some(Type::F64),
@@ -237,6 +246,8 @@ impl fmt::Display for Type {
             Type::U64 => write!(f, "u64"),
             Type::I32 => write!(f, "i32"),
             Type::U32 => write!(f, "u32"),
+            Type::I16 => write!(f, "i16"),
+            Type::U16 => write!(f, "u16"),
             Type::U8 => write!(f, "u8"),
             Type::Usize => write!(f, "usize"),
             Type::F64 => write!(f, "f64"),
@@ -329,8 +340,18 @@ pub struct EnumDef {
 }
 
 #[derive(Debug, Clone)]
+pub struct ConstDef {
+    pub is_pub: bool,
+    pub name: String,
+    pub ty: Type,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<(String, Span)>,
+    pub consts: Vec<ConstDef>,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
     pub specs: Vec<SpecFn>,
@@ -561,6 +582,7 @@ pub enum ExprKind {
 pub struct CheckedProgram {
     pub program: Program,
     pub expr_types: HashMap<usize, Type>,
+    pub const_map: HashMap<String, ConstDef>,
     pub struct_map: HashMap<String, StructDef>,
     pub enum_map: HashMap<String, EnumDef>,
     pub spec_map: HashMap<String, SpecFn>,

@@ -22,8 +22,8 @@ impl<'a> RustEmitter<'a> {
                 UnOp::Not => format!("(!({}))", self.fmt_expr(inner)),
             },
             ExprKind::Binary(op, lhs, rhs) => {
-                let l = self.fmt_expr(lhs);
-                let r = self.fmt_expr(rhs);
+                let l = wrap_atom(lhs, self.fmt_expr(lhs));
+                let r = wrap_atom(rhs, self.fmt_expr(rhs));
                 if self.in_verified_fn
                     && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
                     && ty.is_int()
@@ -34,14 +34,14 @@ impl<'a> RustEmitter<'a> {
                         BinOp::Mul => "unchecked_mul",
                         _ => unreachable!(),
                     };
-                    format!("unsafe {{ ({}).{}({}) }}", l, method, r)
+                    format!("unsafe {{ {}.{}({}) }}", l, method, self.fmt_expr(rhs))
                 } else if self.in_verified_fn && matches!(op, BinOp::Shl | BinOp::Shr) {
                     let method = if *op == BinOp::Shl {
                         "wrapping_shl"
                     } else {
                         "wrapping_shr"
                     };
-                    format!("(({}).{}(({}) as u32))", l, method, r)
+                    format!("{}.{}({} as u32)", l, method, r)
                 } else {
                     let sym = match op {
                         BinOp::Add => "+",
@@ -62,9 +62,9 @@ impl<'a> RustEmitter<'a> {
                         BinOp::Ge => ">=",
                         BinOp::And => "&&",
                         BinOp::Or => "||",
-                        BinOp::Implies => return format!("((!({})) || ({}))", l, r),
+                        BinOp::Implies => return format!("(!{} || {})", l, r),
                     };
-                    format!("(({}) {} ({}))", l, sym, r)
+                    format!("{} {} {}", l, sym, r)
                 }
             }
             ExprKind::If { cond, then_branch, else_branch } => {
@@ -274,6 +274,23 @@ impl<'a> RustEmitter<'a> {
     }
 }
 
+fn wrap_atom(expr: &Expr, s: String) -> String {
+    match &expr.kind {
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StrLit(_)
+        | ExprKind::Var(_)
+        | ExprKind::Result
+        | ExprKind::Call { .. }
+        | ExprKind::MethodCall { .. }
+        | ExprKind::Index { .. }
+        | ExprKind::FieldAccess { .. }
+        | ExprKind::Len(_) => s,
+        _ => format!("({})", s),
+    }
+}
+
 pub(crate) fn escape_rust_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -295,6 +312,8 @@ pub(crate) fn rust_type(ty: &Type) -> String {
         Type::U64 => "u64".into(),
         Type::I32 => "i32".into(),
         Type::U32 => "u32".into(),
+        Type::I16 => "i16".into(),
+        Type::U16 => "u16".into(),
         Type::U8 => "u8".into(),
         Type::Usize => "usize".into(),
         Type::F64 => "f64".into(),
