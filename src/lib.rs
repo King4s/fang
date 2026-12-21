@@ -23,6 +23,7 @@ pub mod mono;
 pub mod parser;
 mod parser_expr;
 pub mod prover;
+mod prover_lift;
 pub mod quant;
 pub mod repair;
 mod repair_syn;
