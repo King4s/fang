@@ -153,7 +153,43 @@ fn tools_list() -> JsonValue {
             JsonValue::obj(vec![
                 ("name", JsonValue::Str("fang_explain".into())),
                 ("description", JsonValue::Str("Summarize structs, enums, functions, contracts, and verification status for Fang (.fg) code.".into())),
-                ("inputSchema", schema_check),
+                ("inputSchema", schema_check.clone()),
+            ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_verify_fn".into())),
+                ("description", JsonValue::Str("Verify only a single named function for fast incremental AI iteration.".into())),
+                (
+                    "inputSchema",
+                    JsonValue::obj(vec![
+                        ("type", JsonValue::Str("object".into())),
+                        (
+                            "properties",
+                            JsonValue::obj(vec![
+                                ("source", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                                ("file", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                                ("function", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                                ("solver", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                            ]),
+                        ),
+                        ("required", JsonValue::Array(vec![JsonValue::Str("function".into())])),
+                    ]),
+                ),
+            ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_stdlib_docs".into())),
+                ("description", JsonValue::Str("List and return source/API documentation for Fang's embedded verified std/* modules.".into())),
+                (
+                    "inputSchema",
+                    JsonValue::obj(vec![
+                        ("type", JsonValue::Str("object".into())),
+                        (
+                            "properties",
+                            JsonValue::obj(vec![
+                                ("module", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                            ]),
+                        ),
+                    ]),
+                ),
             ]),
             JsonValue::obj(vec![
                 ("name", JsonValue::Str("fang_build".into())),
@@ -181,6 +217,8 @@ fn handle_tool_call(id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
         "fang_test" => call_test(args, solver),
         "fang_run" => call_run(args, solver),
         "fang_explain" => call_explain(args, solver),
+        "fang_verify_fn" => call_verify_fn(args, solver),
+        "fang_stdlib_docs" => call_stdlib_docs(args),
         "fang_build" => call_build(args, solver),
         _ => return jsonrpc_error(id, -32602, &format!("unknown tool: {}", name)),
     };
@@ -354,6 +392,89 @@ fn call_explain(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
         ("functions", JsonValue::Array(fns)),
     ]);
     tool_result(payload.to_json(), false)
+}
+
+fn call_verify_fn(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
+    let Some(fn_name) = args.and_then(|a| a.get("function")).and_then(|v| v.as_str()) else {
+        return tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("missing 'function' parameter".into())),
+            ])
+            .to_json(),
+            true,
+        );
+    };
+    let (files, checked) = match load_from_args(args) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let vcs = crate::vcgen::generate_vcs(&checked);
+    let mut proved = 0usize;
+    let mut failures = Vec::new();
+    for vc in vcs.into_iter().filter(|v| v.function == fn_name) {
+        let outcome = crate::prover::prove_vc(&vc, solver);
+        match outcome {
+            crate::prover::ProofOutcome::Proved => proved += 1,
+            other => failures.push(crate::FailedVc { vc, outcome: other }),
+        }
+    }
+    let failed = failures
+        .iter()
+        .filter(|f| matches!(f.outcome, crate::prover::ProofOutcome::Refuted { .. }))
+        .count();
+    let unknown = failures.len() - failed;
+    let report = crate::VerificationReport {
+        functions: Vec::new(),
+        total_vcs: proved + failures.len(),
+        proved,
+        failed,
+        unknown,
+        failures,
+        warnings: Vec::new(),
+        elapsed_ms: 0,
+    };
+    let ok = report.is_ok();
+    tool_result(report_to_json(&files, &report).to_json(), !ok)
+}
+
+fn call_stdlib_docs(args: Option<&JsonValue>) -> JsonValue {
+    if let Some(m) = args.and_then(|a| a.get("module")).and_then(|v| v.as_str()) {
+        if let Some(src) = crate::stdlib::lookup(m) {
+            return tool_result(
+                JsonValue::obj(vec![
+                    ("module", JsonValue::Str(m.into())),
+                    ("source", JsonValue::Str(src.into())),
+                ])
+                .to_json(),
+                false,
+            );
+        }
+        return tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str(format!("unknown stdlib module '{}'", m))),
+            ])
+            .to_json(),
+            true,
+        );
+    }
+    let mods: Vec<JsonValue> = crate::stdlib::list_modules()
+        .iter()
+        .map(|m| {
+            JsonValue::obj(vec![
+                ("module", JsonValue::Str((*m).into())),
+                (
+                    "source",
+                    JsonValue::Str(crate::stdlib::lookup(m).unwrap_or("").into()),
+                ),
+            ])
+        })
+        .collect();
+    tool_result(
+        JsonValue::obj(vec![("modules", JsonValue::Array(mods))]).to_json(),
+        false,
+    )
 }
 
 fn call_build(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {

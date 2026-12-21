@@ -1,48 +1,26 @@
 ---
 name: fang
-description: Write, formally verify, test, explain, debug, and compile Fang (.fg) programs on Windows, Linux, macOS, and WebAssembly using CLI JSON output or the built-in fang mcp server.
+description: Write, formally verify, test, explain, export (C/TS/Python/Rust), and compile Fang v1.0 (.fg) programs on Windows, Linux, macOS, and WebAssembly via CLI, LSP, or the 7-tool fang mcp server.
 ---
 
-# Fang v0.3 Language Skill (Multi-Agent)
+# Fang v1.0 Language Skill (Multi-Agent)
 
-Use this skill with **any AI agent** (Claude, Gemini, Codex, Cursor, Windsurf, or custom tools) to write and verify `.fg` programs.
+Works with **any AI agent** (Claude, Gemini, Codex, Cursor, Windsurf, VS Code).
 
 ## Key Commands
 
-- `fang check [file.fg] --format json` — verify contracts; returns `ok`, `failures`, `counterexample`, and `fix_hint`.
-- `fang test [file.fg] --format json` — verify and execute all `#[test]` functions (add `--interp` for instant runs).
-- `fang explain [file.fg] --format json` — inspect structs, enums, functions, contracts, and proof status.
-- `fang run [file.fg]` — verify, compile natively, and execute.
-- `fang build [file.fg] --target wasm32-unknown-unknown -o out.wasm` — cross-compile to WebAssembly.
-- `fang mcp` — stdio MCP server exposing `fang_check`, `fang_test`, `fang_run`, `fang_explain`, and `fang_build`.
+- `fang check [file.fg] --cache --format json`
+- `fang test [file.fg] --format json`
+- `fang explain [file.fg] --format json`
+- `fang bindgen <file.fg> --lang c|ts|python|rust -o <dir>`
+- `fang build <file.fg> --backend c --emit-c`
+- `fang doctor`
+- `fang lsp` (stdio LSP server; VS Code extension in `editors/vscode/`)
+- `fang mcp` (7 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`)
 
-## Embedded Stdlib
+## v1.0 Features
 
-- `import "std/math.fg";` — `min_i64`, `max_i64`, `clamp_i64`, `abs_i64`, `midpoint_usize`
-- `import "std/option.fg";` — `OptionI64`, `OptionUsize`, `unwrap_or_i64`, `unwrap_or_usize`, `is_some_i64`
-- `import "std/slice.fg";` — `slice_at_i64`, `slice_fill_i64`
-
-## v0.3 Syntax Highlights
-
-```rust
-import "std/option.fg";
-
-#[total]
-pub fn clamp_all(buf: &mut [i64], lo: i64, hi: i64)
-    requires { lo <= hi }
-    ensures { forall k in 0..buf.len() { lo <= buf[k] && buf[k] <= hi } }
-{
-    for i in 0..buf.len()
-        invariant { forall k in 0..i { lo <= buf[k] && buf[k] <= hi } }
-    {
-        let v = buf[i];
-        if v < lo {
-            buf[i] = lo;
-        } else if v > hi {
-            buf[i] = hi;
-        }
-    }
-}
-```
-
-Also supported: `enum`, exhaustive `match`, struct field mutation (`c.val = c.val + 1;`), bitwise `& | ^ << >>`, bounded `a * b` interval proofs, and mutual recursion detection on `#[total]`.
+- Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)
+- Embedded stdlib: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/ui.fg`
+- Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)
+- Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift bounds, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection

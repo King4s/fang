@@ -305,7 +305,7 @@ impl<'a> VcGen<'a> {
     }
 
     pub(crate) fn havoc_preserving_seq_len(&mut self, prefix: &str, var: &str, ty: &Type) {
-        let old_len = if ty.is_seq() {
+        let old_len = if ty.is_seq() && !matches!(ty, Type::Vec(_)) {
             self.env
                 .get(var)
                 .cloned()

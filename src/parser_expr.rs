@@ -233,10 +233,32 @@ impl Parser {
                 TokenKind::Dot => {
                     self.advance();
                     let (field, fspan) = self.expect_ident("field or method name")?;
-                    if field == "len" && self.eat(&TokenKind::LParen) {
-                        self.expect(TokenKind::RParen, "')'")?;
-                        let span = expr.span;
-                        expr = self.mk_expr(ExprKind::Len(Box::new(expr)), span);
+                    if self.eat(&TokenKind::LParen) {
+                        if field == "len" && *self.peek_kind() == TokenKind::RParen {
+                            self.advance();
+                            let span = expr.span;
+                            expr = self.mk_expr(ExprKind::Len(Box::new(expr)), span);
+                        } else {
+                            let mut args = Vec::new();
+                            while *self.peek_kind() != TokenKind::RParen
+                                && *self.peek_kind() != TokenKind::Eof
+                            {
+                                args.push(self.parse_expr_with_struct(true)?);
+                                if !self.eat(&TokenKind::Comma) {
+                                    break;
+                                }
+                            }
+                            self.expect(TokenKind::RParen, "')'")?;
+                            let span = expr.span;
+                            expr = self.mk_expr(
+                                ExprKind::MethodCall {
+                                    receiver: Box::new(expr),
+                                    method: field,
+                                    args,
+                                },
+                                span,
+                            );
+                        }
                     } else {
                         expr = self.mk_expr(
                             ExprKind::FieldAccess {
@@ -246,6 +268,11 @@ impl Parser {
                             fspan,
                         );
                     }
+                }
+                TokenKind::Question => {
+                    self.advance();
+                    let span = expr.span;
+                    expr = self.mk_expr(ExprKind::Try(Box::new(expr)), span);
                 }
                 _ => break,
             }
@@ -259,6 +286,10 @@ impl Parser {
             TokenKind::Int(v) => {
                 self.advance();
                 Ok(self.mk_expr(ExprKind::IntLit(v), tok.span))
+            }
+            TokenKind::Float(s) => {
+                self.advance();
+                Ok(self.mk_expr(ExprKind::FloatLit(s), tok.span))
             }
             TokenKind::Str(s) => {
                 self.advance();
@@ -418,6 +449,19 @@ impl Parser {
             TokenKind::Ident(name) => {
                 self.advance();
                 if self.eat(&TokenKind::ColonColon) {
+                    let mut type_args = Vec::new();
+                    if self.eat(&TokenKind::Lt) {
+                        while *self.peek_kind() != TokenKind::Gt
+                            && *self.peek_kind() != TokenKind::Eof
+                        {
+                            type_args.push(self.parse_type()?);
+                            if !self.eat(&TokenKind::Comma) {
+                                break;
+                            }
+                        }
+                        self.expect(TokenKind::Gt, "'>'")?;
+                        self.expect(TokenKind::ColonColon, "'::'")?;
+                    }
                     let (variant, _) = self.expect_ident("variant name")?;
                     let payload = if self.eat(&TokenKind::LParen) {
                         let e = self.parse_expr_with_struct(true)?;
@@ -429,6 +473,7 @@ impl Parser {
                     Ok(self.mk_expr(
                         ExprKind::EnumLit {
                             enum_name: name,
+                            type_args,
                             variant,
                             payload,
                         },

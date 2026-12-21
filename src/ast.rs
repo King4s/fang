@@ -120,14 +120,18 @@ pub enum Type {
     U32,
     U8,
     Usize,
+    F64,
     Bool,
     Str,
+    String,
     Unit,
     Slice(Box<Type>),
     MutSlice(Box<Type>),
     Array(Box<Type>, usize),
+    Vec(Box<Type>),
     Struct(String),
     Enum(String),
+    Generic(String, Vec<Type>),
 }
 
 impl Type {
@@ -157,6 +161,18 @@ impl Type {
         self.int_bounds().is_some()
     }
 
+    pub fn is_float(&self) -> bool {
+        matches!(self, Type::F64)
+    }
+
+    pub fn is_numeric(&self) -> bool {
+        self.is_int() || self.is_float()
+    }
+
+    pub fn is_owned_move(&self) -> bool {
+        matches!(self, Type::Vec(_) | Type::String)
+    }
+
     pub fn is_signed(&self) -> bool {
         matches!(self, Type::I64 | Type::I32)
     }
@@ -166,12 +182,17 @@ impl Type {
     }
 
     pub fn is_seq(&self) -> bool {
-        matches!(self, Type::Slice(_) | Type::MutSlice(_) | Type::Array(_, _))
+        matches!(
+            self,
+            Type::Slice(_) | Type::MutSlice(_) | Type::Array(_, _) | Type::Vec(_)
+        )
     }
 
     pub fn elem_type(&self) -> Option<&Type> {
         match self {
-            Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) => Some(inner),
+            Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) | Type::Vec(inner) => {
+                Some(inner)
+            }
             _ => None,
         }
     }
@@ -185,6 +206,7 @@ impl Type {
                 | Type::U32
                 | Type::U8
                 | Type::Usize
+                | Type::F64
                 | Type::Bool
                 | Type::Unit
         )
@@ -198,8 +220,10 @@ impl Type {
             "u32" => Some(Type::U32),
             "u8" => Some(Type::U8),
             "usize" => Some(Type::Usize),
+            "f64" => Some(Type::F64),
             "bool" => Some(Type::Bool),
             "str" => Some(Type::Str),
+            "String" => Some(Type::String),
             "unit" => Some(Type::Unit),
             _ => None,
         }
@@ -215,13 +239,20 @@ impl fmt::Display for Type {
             Type::U32 => write!(f, "u32"),
             Type::U8 => write!(f, "u8"),
             Type::Usize => write!(f, "usize"),
+            Type::F64 => write!(f, "f64"),
             Type::Bool => write!(f, "bool"),
             Type::Str => write!(f, "&str"),
+            Type::String => write!(f, "String"),
             Type::Unit => write!(f, "()"),
             Type::Slice(t) => write!(f, "&[{}]", t),
             Type::MutSlice(t) => write!(f, "&mut [{}]", t),
             Type::Array(t, n) => write!(f, "[{}; {}]", t, n),
+            Type::Vec(t) => write!(f, "Vec<{}>", t),
             Type::Struct(name) | Type::Enum(name) => write!(f, "{}", name),
+            Type::Generic(name, args) => {
+                let s: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+                write!(f, "{}<{}>", name, s.join(", "))
+            }
         }
     }
 }
@@ -252,6 +283,7 @@ pub struct FieldDef {
 pub struct StructDef {
     pub name: String,
     pub is_pub: bool,
+    pub type_params: Vec<String>,
     pub fields: Vec<FieldDef>,
     pub span: Span,
 }
@@ -271,6 +303,7 @@ pub struct Function {
     pub name: String,
     pub is_pub: bool,
     pub attrs: FnAttrs,
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret_type: Type,
     pub requires: Vec<Expr>,
@@ -290,6 +323,7 @@ pub struct EnumVariant {
 pub struct EnumDef {
     pub name: String,
     pub is_pub: bool,
+    pub type_params: Vec<String>,
     pub variants: Vec<EnumVariant>,
     pub span: Span,
 }
@@ -464,6 +498,7 @@ pub struct MatchArm {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     IntLit(i128),
+    FloatLit(String),
     BoolLit(bool),
     StrLit(String),
     Var(String),
@@ -477,6 +512,7 @@ pub enum ExprKind {
     },
     EnumLit {
         enum_name: String,
+        type_args: Vec<Type>,
         variant: String,
         payload: Option<Box<Expr>>,
     },
@@ -494,6 +530,12 @@ pub enum ExprKind {
         callee: String,
         args: Vec<Expr>,
     },
+    MethodCall {
+        receiver: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+    },
+    Try(Box<Expr>),
     Index {
         base: Box<Expr>,
         index: Box<Expr>,

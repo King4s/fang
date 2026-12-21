@@ -1,16 +1,38 @@
 /// Embedded verified Fang standard library modules (importable via `import "std/...";`).
 pub fn lookup(path: &str) -> Option<&'static str> {
     match path {
+        "std/core.fg" => Some(STD_CORE),
         "std/math.fg" => Some(STD_MATH),
         "std/option.fg" => Some(STD_OPTION),
         "std/slice.fg" => Some(STD_SLICE),
+        "std/io.fg" => Some(STD_IO),
+        "std/ui.fg" => Some(STD_UI),
         _ => None,
     }
 }
 
 pub fn list_modules() -> &'static [&'static str] {
-    &["std/math.fg", "std/option.fg", "std/slice.fg"]
+    &[
+        "std/core.fg",
+        "std/math.fg",
+        "std/option.fg",
+        "std/slice.fg",
+        "std/io.fg",
+        "std/ui.fg",
+    ]
 }
+
+const STD_CORE: &str = r#"// Generic core enums (Fang std/core.fg)
+pub enum Option<T> {
+    None,
+    Some(T),
+}
+
+pub enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+"#;
 
 const STD_MATH: &str = r#"// Verified standard math helpers (Fang std/math.fg)
 #[total]
@@ -50,6 +72,13 @@ pub fn midpoint_usize(lo: usize, hi: usize) -> usize
     ensures { lo <= result && result < hi }
 {
     lo + (hi - lo) / 2
+}
+
+#[total]
+pub fn safe_div_f64(a: f64, b: f64) -> f64
+    requires { b != 0.0 }
+{
+    a / b
 }
 "#;
 
@@ -106,5 +135,23 @@ pub fn slice_fill_i64(buf: &mut [i64], value: i64)
     {
         buf[i] = value;
     }
+}
+"#;
+
+const STD_IO: &str = r#"// Safe I/O wrappers (Fang std/io.fg)
+// Built-ins available directly:
+//   read_i64() -> i64
+//   read_line() -> String
+//   fs_read(path: &str) -> String
+//   fs_write(path: &str, data: &str) -> bool
+pub fn save_text(path: &str, content: &str) -> bool {
+    fs_write(path, content)
+}
+"#;
+
+const STD_UI: &str = r#"// Simple cross-platform UI report/window helper (Fang std/ui.fg)
+// Writes a self-contained modern HTML view using built-in `ui_write_html`.
+pub fn render_report_html(path: &str, title: &str, body: &str) -> bool {
+    ui_write_html(path, title, body)
 }
 "#;

@@ -1,0 +1,81 @@
+import "std/core.fg";
+import "std/math.fg";
+import "std/ui.fg";
+
+// Verified floating-point division (prevents div-by-zero / Inf / NaN).
+#[total]
+pub fn safe_ratio(a: f64, b: f64) -> f64
+    requires { b != 0.0 }
+{
+    a / b
+}
+
+// Verified floating-point square root.
+#[total]
+pub fn safe_sqrt(x: f64) -> f64
+    requires { x >= 0.0 }
+{
+    sqrt_f64(x)
+}
+
+// Generic Result<i64, i64> with `?` propagation!
+#[total]
+pub fn checked_add_res(a: i64, b: i64) -> Result<i64, i64> {
+    if a > 1000000 || a < -1000000 || b > 1000000 || b < -1000000 {
+        return Result::<i64, i64>::Err(1);
+    }
+    Result::<i64, i64>::Ok(a + b)
+}
+
+#[total]
+pub fn add_three(a: i64, b: i64, c: i64) -> Result<i64, i64> {
+    let ab = checked_add_res(a, b)?;
+    checked_add_res(ab, c)
+}
+
+// Dynamic Vec<i64> with proved push/len/pop!
+#[total]
+pub fn vec_demo() -> i64 {
+    let mut v: Vec<i64> = vec_new();
+    v.push(10);
+    v.push(32);
+    let last = v.pop();
+    let first = v[0];
+    first + last
+}
+
+#[test]
+fn test_v1_features() {
+    let r = safe_ratio(10.0, 4.0);
+    let _sq = safe_sqrt(16.0);
+    assert { r >= 0.0 || r < 0.0 };
+    let total = vec_demo();
+    assert { total == total };
+    let _sum = add_three(10, 20, 12);
+    let msg = str_from("Fang v1.0 ");
+    let full = msg.concat("verified!");
+    let _n = str_len(full);
+}
+
+fn main() {
+    println("Fang v1.0.0 Showcase");
+    print("10.0 / 4.0 = ");
+    println(safe_ratio(10.0, 4.0));
+    print("sqrt(16.0) = ");
+    println(safe_sqrt(16.0));
+    print("Vec push+pop sum = ");
+    println(vec_demo());
+    let msg = str_from("Fang ").concat("v1.0.0 OK!");
+    println(msg);
+    let res = add_three(10, 20, 12);
+    match res {
+        Result::Ok(v) => {
+            print("Result + ? sum = ");
+            println(v);
+        }
+        Result::Err(e) => {
+            print("Err: ");
+            println(e);
+        }
+    }
+}

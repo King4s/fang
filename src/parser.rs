@@ -222,9 +222,25 @@ impl Parser {
         Ok(attrs)
     }
 
+    fn parse_type_params(&mut self) -> Result<Vec<String>, Diagnostic> {
+        let mut params = Vec::new();
+        if self.eat(&TokenKind::Lt) {
+            while *self.peek_kind() != TokenKind::Gt && *self.peek_kind() != TokenKind::Eof {
+                let (name, _) = self.expect_ident("type parameter name")?;
+                params.push(name);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(TokenKind::Gt, "'>'")?;
+        }
+        Ok(params)
+    }
+
     fn parse_struct(&mut self, is_pub: bool) -> Result<StructDef, Diagnostic> {
         let start = self.expect(TokenKind::Struct, "'struct'")?;
         let (name, _) = self.expect_ident("struct name")?;
+        let type_params = self.parse_type_params()?;
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut fields = Vec::new();
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
@@ -244,6 +260,7 @@ impl Parser {
         Ok(StructDef {
             name,
             is_pub,
+            type_params,
             fields,
             span: start.span,
         })
@@ -252,6 +269,7 @@ impl Parser {
     fn parse_enum(&mut self, is_pub: bool) -> Result<EnumDef, Diagnostic> {
         let start = self.expect(TokenKind::Enum, "'enum'")?;
         let (name, _) = self.expect_ident("enum name")?;
+        let type_params = self.parse_type_params()?;
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut variants = Vec::new();
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
@@ -276,6 +294,7 @@ impl Parser {
         Ok(EnumDef {
             name,
             is_pub,
+            type_params,
             variants,
             span: start.span,
         })
@@ -307,6 +326,7 @@ impl Parser {
     fn parse_fn(&mut self, is_pub: bool, attrs: FnAttrs) -> Result<Function, Diagnostic> {
         let start = self.expect(TokenKind::Fn, "'fn'")?;
         let (name, _) = self.expect_ident("function name")?;
+        let type_params = self.parse_type_params()?;
         let params = self.parse_params()?;
         let ret_type = if self.eat(&TokenKind::Arrow) {
             self.parse_type()?
@@ -339,6 +359,7 @@ impl Parser {
             name,
             is_pub,
             attrs,
+            type_params,
             params,
             ret_type,
             requires,
@@ -407,7 +428,23 @@ impl Parser {
             }
             TokenKind::Ident(name) => {
                 self.advance();
-                Ok(Type::from_name(&name).unwrap_or(Type::Struct(name)))
+                if self.eat(&TokenKind::Lt) {
+                    let mut type_args = Vec::new();
+                    while *self.peek_kind() != TokenKind::Gt && *self.peek_kind() != TokenKind::Eof {
+                        type_args.push(self.parse_type()?);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::Gt, "'>'")?;
+                    if name == "Vec" && type_args.len() == 1 {
+                        Ok(Type::Vec(Box::new(type_args.remove(0))))
+                    } else {
+                        Ok(Type::Generic(name, type_args))
+                    }
+                } else {
+                    Ok(Type::from_name(&name).unwrap_or(Type::Struct(name)))
+                }
             }
             _ => Err(Diagnostic::error(
                 "E0107",

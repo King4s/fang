@@ -4,6 +4,7 @@ use crate::ast::{Diagnostic, Span};
 pub enum TokenKind {
     // Literals & identifiers
     Int(i128),
+    Float(String),
     Str(String),
     Ident(String),
 
@@ -76,6 +77,7 @@ pub enum TokenKind {
     Colon,
     Semi,
     Dot,
+    Question,
 
     Eof,
 }
@@ -263,18 +265,33 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
                     pos += 1;
                     col += 1;
                 }
-                let raw: String = chars[start_pos..pos].iter().filter(|&&c| c != '_').collect();
-                let val = raw.parse::<i128>().map_err(|_| {
-                    Diagnostic::error(
-                        "E0003",
-                        format!("integer literal overflow: {}", raw),
-                        mk_span(start_line, start_col, pos - start_pos),
-                    )
-                })?;
-                tokens.push(Token {
-                    kind: TokenKind::Int(val),
-                    span: mk_span(start_line, start_col, pos - start_pos),
-                });
+                // Float literal: only when followed by `.` and an ASCII digit (never break `0..n` or `x.len()`).
+                if peek(pos) == Some('.') && peek(pos + 1).is_some_and(|c| c.is_ascii_digit()) {
+                    pos += 1;
+                    col += 1;
+                    while pos < chars.len() && (chars[pos].is_ascii_digit() || chars[pos] == '_') {
+                        pos += 1;
+                        col += 1;
+                    }
+                    let raw: String = chars[start_pos..pos].iter().filter(|&&c| c != '_').collect();
+                    tokens.push(Token {
+                        kind: TokenKind::Float(raw),
+                        span: mk_span(start_line, start_col, pos - start_pos),
+                    });
+                } else {
+                    let raw: String = chars[start_pos..pos].iter().filter(|&&c| c != '_').collect();
+                    let val = raw.parse::<i128>().map_err(|_| {
+                        Diagnostic::error(
+                            "E0003",
+                            format!("integer literal overflow: {}", raw),
+                            mk_span(start_line, start_col, pos - start_pos),
+                        )
+                    })?;
+                    tokens.push(Token {
+                        kind: TokenKind::Int(val),
+                        span: mk_span(start_line, start_col, pos - start_pos),
+                    });
+                }
             }
             continue;
         }
@@ -387,6 +404,7 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
             ':' => Some(TokenKind::Colon),
             ';' => Some(TokenKind::Semi),
             '.' => Some(TokenKind::Dot),
+            '?' => Some(TokenKind::Question),
             _ => None,
         };
         if let Some(kind) = one {

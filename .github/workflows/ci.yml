@@ -16,8 +16,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - name: Run unit and integration tests
+      - name: Run full test and soundness fuzz suite
         run: cargo test
+      - name: Toolchain doctor
+        run: cargo run -- doctor
       - name: Verify examples
         run: |
           cargo run -- check examples/clamp.fg --format json
@@ -27,6 +29,7 @@ jobs:
           cargo run -- check examples/checksum.fg --format json
           cargo run -- check examples/option_search.fg --format json
           cargo run -- check examples/calculator/src/main.fg --format json
+          cargo run -- check examples/v1_showcase.fg --format json
           cargo run -- check examples/multi_file/src/main.fg --format json
       - name: Run verified #[test] examples
         run: |
@@ -34,6 +37,11 @@ jobs:
           cargo run -- test examples/checksum.fg
           cargo run -- test examples/option_search.fg
           cargo run -- test examples/calculator/src/main.fg
+          cargo run -- test examples/v1_showcase.fg
           cargo run -- test examples/multi_file/src/main.fg
-      - name: Build WebAssembly module
-        run: cargo run -- build examples/clamp.fg --target wasm32-unknown-unknown -o target/clamp.wasm
+      - name: Generate cross-language bindings (C, TS/WASM, Python, Rust)
+        run: |
+          cargo run -- bindgen examples/clamp.fg --lang c -o target/bind_c
+          cargo run -- bindgen examples/clamp.fg --lang ts -o target/bind_ts
+          cargo run -- bindgen examples/clamp.fg --lang python -o target/bind_py
+          cargo run -- bindgen examples/clamp.fg --lang rust -o target/bind_rs

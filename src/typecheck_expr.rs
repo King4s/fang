@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use crate::ast::{BinOp, Diagnostic, Expr, ExprKind, MatchPattern, Param, Span, Type, UnOp};
 use crate::typecheck::{block_always_returns, TypeChecker};
+use crate::typecheck_resolve::{check_builtin_call, check_method_call, check_try_expr};
 
 impl TypeChecker {
     pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
@@ -25,6 +26,7 @@ impl TypeChecker {
                 }
             }
             ExprKind::BoolLit(_) => Type::Bool,
+            ExprKind::FloatLit(_) => Type::F64,
             ExprKind::StrLit(_) => Type::Str,
             ExprKind::Var(name) => {
                 if let Some(b) = self.lookup(name) {
@@ -51,10 +53,10 @@ impl TypeChecker {
             ExprKind::Unary(op, inner) => match op {
                 UnOp::Neg => {
                     let t = self.check_expr(inner, expected);
-                    if !t.is_int() {
+                    if !t.is_numeric() {
                         self.errors.push(Diagnostic::error(
                             "E0216",
-                            format!("unary '-' requires integer type, found {}", t),
+                            format!("unary '-' requires numeric type, found {}", t),
                             expr.span,
                         ));
                     }
@@ -103,11 +105,22 @@ impl TypeChecker {
                     Type::Unit
                 }
             }
-            ExprKind::Call { callee, args } => self.check_call(callee, args, expr.span),
+            ExprKind::Call { callee, args } => {
+                if let Some(bt) = check_builtin_call(self, callee, args, expected, expr.span) {
+                    bt
+                } else {
+                    self.check_call(callee, args, expr.span)
+                }
+            }
+            ExprKind::MethodCall { receiver, method, args } => {
+                check_method_call(self, receiver, method, args, expr.span)
+            }
+            ExprKind::Try(inner) => check_try_expr(self, inner, expr.span),
             ExprKind::EnumLit {
                 enum_name,
                 variant,
                 payload,
+                ..
             } => {
                 if let Some(edef) = self.enum_map.get(enum_name).cloned() {
                     if let Some(vdef) = edef.variants.iter().find(|v| v.name == *variant) {
@@ -392,7 +405,7 @@ impl TypeChecker {
             ExprKind::Cast { expr: inner, ty } => {
                 self.validate_type(ty, expr.span);
                 let src_ty = self.check_expr(inner, None);
-                if !src_ty.is_int() || !ty.is_int() {
+                if !src_ty.is_numeric() || !ty.is_numeric() {
                     self.errors.push(Diagnostic::error(
                         "E0227",
                         format!("cannot cast {} to {}", src_ty, ty),
@@ -419,10 +432,27 @@ impl TypeChecker {
             | BinOp::Sub
             | BinOp::Mul
             | BinOp::Div
-            | BinOp::Mod
-            | BinOp::BitAnd
-            | BinOp::BitOr
-            | BinOp::BitXor => {
+            | BinOp::Mod => {
+                let hint = expected.filter(|t| t.is_numeric());
+                let lt = self.check_expr(lhs, hint);
+                let rt = self.check_expr(rhs, Some(&lt));
+                if !lt.is_numeric() {
+                    self.errors.push(Diagnostic::error(
+                        "E0228",
+                        format!("operator '{}' requires numeric operands, found {}", op, lt),
+                        span,
+                    ));
+                }
+                if lt != rt {
+                    self.errors.push(Diagnostic::error(
+                        "E0229",
+                        format!("mismatched operand types for '{}': {} vs {}", op, lt, rt),
+                        span,
+                    ));
+                }
+                lt
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
                 let hint = expected.filter(|t| t.is_int());
                 let lt = self.check_expr(lhs, hint);
                 let rt = self.check_expr(rhs, Some(&lt));
@@ -464,7 +494,7 @@ impl TypeChecker {
             }
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let lt = self.check_expr(lhs, None);
-                let rhs_hint = if lt.is_int() { Some(&lt) } else { None };
+                let rhs_hint = if lt.is_numeric() { Some(&lt) } else { None };
                 let rt = self.check_expr(rhs, rhs_hint);
                 let lt = if matches!(lhs.kind, ExprKind::IntLit(_)) && rt.is_int() {
                     self.expr_types.insert(lhs.id, rt.clone());
@@ -472,11 +502,11 @@ impl TypeChecker {
                 } else {
                     lt
                 };
-                if !lt.is_int() || lt != rt {
+                if !lt.is_numeric() || lt != rt {
                     self.errors.push(Diagnostic::error(
                         "E0230",
                         format!(
-                            "comparison '{}' requires matching integer types, found {} and {}",
+                            "comparison '{}' requires matching numeric types, found {} and {}",
                             op, lt, rt
                         ),
                         span,
@@ -516,27 +546,6 @@ impl TypeChecker {
     }
 
     fn check_call(&mut self, callee: &str, args: &[Expr], span: Span) -> Type {
-        if callee == "read_i64" {
-            if self.in_spec {
-                self.errors.push(Diagnostic::error(
-                    "E0233",
-                    "runtime function 'read_i64' cannot be called inside contracts/specs",
-                    span,
-                ));
-            }
-            if !args.is_empty() {
-                self.errors.push(Diagnostic::error(
-                    "E0237",
-                    format!("function 'read_i64' expects 0 arguments, got {}", args.len()),
-                    span,
-                ));
-                for a in args {
-                    self.check_expr(a, None);
-                }
-            }
-            return Type::I64;
-        }
-
         if let Some(sp) = self.spec_map.get(callee).cloned() {
             if !self.in_spec {
                 self.errors.push(Diagnostic::error(

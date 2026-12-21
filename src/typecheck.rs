@@ -4,9 +4,12 @@ use crate::ast::{
     Block, CheckedProgram, Diagnostic, EnumDef, Function, Program, Span, SpecFn, Stmt, StructDef,
     Type,
 };
+use crate::borrow::check_borrows;
+use crate::mono::monomorphize;
 use crate::typecheck_resolve::{check_mutual_recursion, resolve_program_types};
 
 pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>> {
+    monomorphize(&mut program);
     let enum_names: HashSet<String> = program.enums.iter().map(|e| e.name.clone()).collect();
     resolve_program_types(&mut program, &enum_names);
 
@@ -28,7 +31,7 @@ pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>
     };
     tc.run(&program);
     if tc.errors.is_empty() {
-        Ok(CheckedProgram {
+        let checked = CheckedProgram {
             program,
             expr_types: tc.expr_types,
             struct_map: tc.struct_map,
@@ -37,7 +40,13 @@ pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>
             fn_map: tc.fn_map,
             axiom_deps: tc.axiom_deps,
             warnings: tc.warnings,
-        })
+        };
+        let borrow_errs = check_borrows(&checked);
+        if borrow_errs.is_empty() {
+            Ok(checked)
+        } else {
+            Err(borrow_errs)
+        }
     } else {
         Err(tc.errors)
     }
@@ -328,12 +337,12 @@ impl TypeChecker {
                 let elem_ty = if let Some(binding) = self.lookup(target).cloned() {
                     match &binding.ty {
                         Type::MutSlice(elem) => Some((**elem).clone()),
-                        Type::Array(elem, _) => {
+                        Type::Array(elem, _) | Type::Vec(elem) => {
                             if !binding.mutable {
                                 self.errors.push(Diagnostic::error(
                                     "E0240",
                                     format!(
-                                        "cannot mutate elements of immutable array '{}'",
+                                        "cannot mutate elements of immutable sequence '{}'",
                                         target
                                     ),
                                     *span,
@@ -345,7 +354,7 @@ impl TypeChecker {
                             self.errors.push(Diagnostic::error(
                                 "E0241",
                                 format!(
-                                    "cannot assign by index to '{}' of type {} (expected &mut [T] or mut [T; N])",
+                                    "cannot assign by index to '{}' of type {} (expected &mut [T], mut [T; N], or mut Vec<T>)",
                                     target, other
                                 ),
                                 *span,
@@ -549,11 +558,15 @@ impl TypeChecker {
             }
             Stmt::Print { expr, .. } => {
                 let ty = self.check_expr(expr, None);
-                if !ty.is_int() && ty != Type::Bool && ty != Type::Str {
+                if !ty.is_numeric()
+                    && ty != Type::Bool
+                    && ty != Type::Str
+                    && ty != Type::String
+                {
                     self.errors.push(Diagnostic::error(
                         "E0212",
                         format!(
-                            "print supports integer, bool, and &str values, found {}",
+                            "print supports numeric, bool, &str, and String values, found {}",
                             ty
                         ),
                         expr.span,

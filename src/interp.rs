@@ -2,9 +2,10 @@ use std::collections::HashMap;
 
 use crate::ast::{BinOp, Block, CheckedProgram, Expr, ExprKind, MatchPattern, Stmt, Type, UnOp};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Int(i128),
+    Float(f64),
     Bool(bool),
     Str(String),
     Unit,
@@ -18,6 +19,19 @@ pub enum Value {
 }
 
 impl Value {
+    fn as_float(&self) -> Result<f64, String> {
+        match self {
+            Value::Float(f) => Ok(*f),
+            Value::Int(n) => Ok(*n as f64),
+            other => Err(format!("expected float, got {:?}", other)),
+        }
+    }
+    fn as_str(&self) -> Result<String, String> {
+        match self {
+            Value::Str(s) => Ok(s.clone()),
+            other => Err(format!("expected string, got {:?}", other)),
+        }
+    }
     fn as_int(&self) -> Result<i128, String> {
         match self {
             Value::Int(n) => Ok(*n),
@@ -33,6 +47,7 @@ impl Value {
     fn display(&self) -> String {
         match self {
             Value::Int(n) => n.to_string(),
+            Value::Float(f) => f.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Str(s) => s.clone(),
             Value::Unit => "()".into(),
@@ -275,6 +290,7 @@ impl<'a> Interp<'a> {
         let ty = self.checked.expr_type(expr);
         match &expr.kind {
             ExprKind::IntLit(n) => Ok(Value::Int(*n)),
+            ExprKind::FloatLit(s) => Ok(Value::Float(s.parse::<f64>().unwrap_or(0.0))),
             ExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
             ExprKind::Var(name) => env
@@ -307,28 +323,48 @@ impl<'a> Interp<'a> {
                 let rv = self.eval_expr(rhs, env)?;
                 match op {
                     BinOp::Add => {
-                        let r = lv.as_int()?.checked_add(rv.as_int()?).ok_or("integer overflow")?;
-                        check_bounds(r, ty)?;
-                        Ok(Value::Int(r))
+                        if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                            Ok(Value::Float(lv.as_float()? + rv.as_float()?))
+                        } else {
+                            let r = lv.as_int()?.checked_add(rv.as_int()?).ok_or("integer overflow")?;
+                            check_bounds(r, ty)?;
+                            Ok(Value::Int(r))
+                        }
                     }
                     BinOp::Sub => {
-                        let r = lv.as_int()?.checked_sub(rv.as_int()?).ok_or("integer overflow")?;
-                        check_bounds(r, ty)?;
-                        Ok(Value::Int(r))
+                        if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                            Ok(Value::Float(lv.as_float()? - rv.as_float()?))
+                        } else {
+                            let r = lv.as_int()?.checked_sub(rv.as_int()?).ok_or("integer overflow")?;
+                            check_bounds(r, ty)?;
+                            Ok(Value::Int(r))
+                        }
                     }
                     BinOp::Mul => {
-                        let r = lv.as_int()?.checked_mul(rv.as_int()?).ok_or("integer overflow")?;
-                        check_bounds(r, ty)?;
-                        Ok(Value::Int(r))
+                        if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                            Ok(Value::Float(lv.as_float()? * rv.as_float()?))
+                        } else {
+                            let r = lv.as_int()?.checked_mul(rv.as_int()?).ok_or("integer overflow")?;
+                            check_bounds(r, ty)?;
+                            Ok(Value::Int(r))
+                        }
                     }
                     BinOp::Div => {
-                        let d = rv.as_int()?;
-                        if d == 0 {
-                            return Err("division by zero".into());
+                        if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                            let d = rv.as_float()?;
+                            if d == 0.0 {
+                                return Err("float division by zero".into());
+                            }
+                            Ok(Value::Float(lv.as_float()? / d))
+                        } else {
+                            let d = rv.as_int()?;
+                            if d == 0 {
+                                return Err("division by zero".into());
+                            }
+                            let r = lv.as_int()?.checked_div(d).ok_or("division overflow")?;
+                            check_bounds(r, ty)?;
+                            Ok(Value::Int(r))
                         }
-                        let r = lv.as_int()?.checked_div(d).ok_or("division overflow")?;
-                        check_bounds(r, ty)?;
-                        Ok(Value::Int(r))
                     }
                     BinOp::Mod => {
                         let d = rv.as_int()?;
@@ -362,10 +398,34 @@ impl<'a> Interp<'a> {
                     }
                     BinOp::Eq => Ok(Value::Bool(lv == rv)),
                     BinOp::Ne => Ok(Value::Bool(lv != rv)),
-                    BinOp::Lt => Ok(Value::Bool(lv.as_int()? < rv.as_int()?)),
-                    BinOp::Le => Ok(Value::Bool(lv.as_int()? <= rv.as_int()?)),
-                    BinOp::Gt => Ok(Value::Bool(lv.as_int()? > rv.as_int()?)),
-                    BinOp::Ge => Ok(Value::Bool(lv.as_int()? >= rv.as_int()?)),
+                    BinOp::Lt => {
+                        if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                            Ok(Value::Bool(lv.as_float()? < rv.as_float()?))
+                        } else {
+                            Ok(Value::Bool(lv.as_int()? < rv.as_int()?))
+                        }
+                    }
+                    BinOp::Le => {
+                        if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                            Ok(Value::Bool(lv.as_float()? <= rv.as_float()?))
+                        } else {
+                            Ok(Value::Bool(lv.as_int()? <= rv.as_int()?))
+                        }
+                    }
+                    BinOp::Gt => {
+                        if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                            Ok(Value::Bool(lv.as_float()? > rv.as_float()?))
+                        } else {
+                            Ok(Value::Bool(lv.as_int()? > rv.as_int()?))
+                        }
+                    }
+                    BinOp::Ge => {
+                        if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                            Ok(Value::Bool(lv.as_float()? >= rv.as_float()?))
+                        } else {
+                            Ok(Value::Bool(lv.as_int()? >= rv.as_int()?))
+                        }
+                    }
                     BinOp::And | BinOp::Or | BinOp::Implies => Ok(Value::Bool(rv.as_bool()?)),
                 }
             }
@@ -387,8 +447,44 @@ impl<'a> Interp<'a> {
                 }
             }
             ExprKind::Call { callee, args } => {
-                if callee == "read_i64" {
-                    return Ok(Value::Int(0));
+                match callee.as_str() {
+                    "read_i64" => return Ok(Value::Int(0)),
+                    "read_line" => return Ok(Value::Str(String::new())),
+                    "vec_new" => return Ok(Value::Array(Vec::new())),
+                    "sqrt_f64" => {
+                        let x = self.eval_expr(&args[0], env)?.as_float()?;
+                        if x < 0.0 {
+                            return Err("sqrt_f64 of negative number".into());
+                        }
+                        return Ok(Value::Float(x.sqrt()));
+                    }
+                    "str_from" => return Ok(Value::Str(self.eval_expr(&args[0], env)?.as_str()?)),
+                    "str_concat" => {
+                        let a = self.eval_expr(&args[0], env)?.as_str()?;
+                        let b = self.eval_expr(&args[1], env)?.as_str()?;
+                        return Ok(Value::Str(format!("{}{}", a, b)));
+                    }
+                    "str_len" => {
+                        let a = self.eval_expr(&args[0], env)?.as_str()?;
+                        return Ok(Value::Int(a.len() as i128));
+                    }
+                    "fs_read" => {
+                        let p = self.eval_expr(&args[0], env)?.as_str()?;
+                        return Ok(Value::Str(std::fs::read_to_string(p).unwrap_or_default()));
+                    }
+                    "fs_write" => {
+                        let p = self.eval_expr(&args[0], env)?.as_str()?;
+                        let d = self.eval_expr(&args[1], env)?.as_str()?;
+                        return Ok(Value::Bool(std::fs::write(p, d).is_ok()));
+                    }
+                    "ui_write_html" => {
+                        let p = self.eval_expr(&args[0], env)?.as_str()?;
+                        let t = self.eval_expr(&args[1], env)?.as_str()?;
+                        let b = self.eval_expr(&args[2], env)?.as_str()?;
+                        let html = format!("<!doctype html><html><head><title>{}</title></head><body><h1>{}</h1><pre>{}</pre></body></html>", t, t, b);
+                        return Ok(Value::Bool(std::fs::write(p, html).is_ok()));
+                    }
+                    _ => {}
                 }
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
@@ -396,10 +492,45 @@ impl<'a> Interp<'a> {
                 }
                 self.call_fn(callee, &mut vals, args, env)
             }
+            ExprKind::MethodCall { receiver, method, args } => {
+                match method.as_str() {
+                    "push" => {
+                        let val = self.eval_expr(&args[0], env)?;
+                        if let ExprKind::Var(name) = &receiver.kind {
+                            if let Some(Value::Array(elems)) = env.get_mut(name) {
+                                elems.push(val);
+                            }
+                        }
+                        Ok(Value::Unit)
+                    }
+                    "pop" => {
+                        if let ExprKind::Var(name) = &receiver.kind {
+                            if let Some(Value::Array(elems)) = env.get_mut(name) {
+                                return elems.pop().ok_or_else(|| "pop() on empty Vec".into());
+                            }
+                        }
+                        Err("pop() requires Vec variable".into())
+                    }
+                    "concat" => {
+                        let a = self.eval_expr(receiver, env)?.as_str()?;
+                        let b = self.eval_expr(&args[0], env)?.as_str()?;
+                        Ok(Value::Str(format!("{}{}", a, b)))
+                    }
+                    _ => Err(format!("unknown method '{}'", method)),
+                }
+            }
+            ExprKind::Try(inner) => {
+                let v = self.eval_expr(inner, env)?;
+                match v {
+                    Value::Enum { variant, payload: Some(p), .. } if variant == "Ok" || variant == "Some" => Ok(*p),
+                    other => Err(format!("early return via '?': {:?}", other)),
+                }
+            }
             ExprKind::EnumLit {
                 enum_name,
                 variant,
                 payload,
+                ..
             } => {
                 let pv = match payload {
                     Some(e) => Some(Box::new(self.eval_expr(e, env)?)),
@@ -490,9 +621,17 @@ impl<'a> Interp<'a> {
                 other => Err(format!("field access on {:?}", other)),
             },
             ExprKind::Cast { expr: inner, ty: target } => {
-                let n = self.eval_expr(inner, env)?.as_int()?;
-                check_bounds(n, target)?;
-                Ok(Value::Int(n))
+                let v = self.eval_expr(inner, env)?;
+                if *target == Type::F64 {
+                    Ok(Value::Float(v.as_float()?))
+                } else {
+                    let n = match v {
+                        Value::Float(f) => f as i128,
+                        _ => v.as_int()?,
+                    };
+                    check_bounds(n, target)?;
+                    Ok(Value::Int(n))
+                }
             }
         }
     }

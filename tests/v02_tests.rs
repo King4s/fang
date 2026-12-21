@@ -187,7 +187,7 @@ fn mcp_stdio_end_to_end() {
         Some(fang::json::JsonValue::Array(a)) => a,
         other => panic!("expected tools array, got {:?}", other),
     };
-    assert_eq!(tool_arr.len(), 5);
+    assert_eq!(tool_arr.len(), 7);
 
     // 3. fang_check on valid source
     let ok_call = rpc(
@@ -236,6 +236,30 @@ fn mcp_stdio_end_to_end() {
     );
     assert_eq!(
         explain_call
+            .get("result")
+            .and_then(|r| r.get("isError"))
+            .and_then(|v| v.as_bool()),
+        Some(false)
+    );
+
+    // 7. fang_verify_fn
+    let vfn_call = rpc(
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fang_verify_fn","arguments":{"source":"pub fn ok_fn(x: u8) -> u8 requires { x < 255 } { x + 1 }\npub fn bad_fn(x: u8) -> u8 { x + 1 }","function":"ok_fn"}}}"#,
+    );
+    assert_eq!(
+        vfn_call
+            .get("result")
+            .and_then(|r| r.get("isError"))
+            .and_then(|v| v.as_bool()),
+        Some(false)
+    );
+
+    // 8. fang_stdlib_docs
+    let std_call = rpc(
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"fang_stdlib_docs","arguments":{"module":"std/core.fg"}}}"#,
+    );
+    assert_eq!(
+        std_call
             .get("result")
             .and_then(|r| r.get("isError"))
             .and_then(|v| v.as_bool()),

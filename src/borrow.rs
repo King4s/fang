@@ -1,0 +1,212 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::{Block, CheckedProgram, Diagnostic, Expr, ExprKind, Function, Stmt, Type};
+
+/// Lightweight ownership & borrow checker run after typechecking:
+/// - Tracks move-only values (`Vec<T>`, `String`) and rejects use-after-move (`E0260`).
+/// - Rejects mutable aliasing when passing the same variable twice as `&mut [T]` (`E0261`).
+pub fn check_borrows(checked: &CheckedProgram) -> Vec<Diagnostic> {
+    let mut checker = BorrowChecker {
+        checked,
+        errors: Vec::new(),
+        var_types: HashMap::new(),
+        moved: HashSet::new(),
+    };
+    for f in &checked.program.functions {
+        checker.check_fn(f);
+    }
+    checker.errors
+}
+
+struct BorrowChecker<'a> {
+    checked: &'a CheckedProgram,
+    errors: Vec<Diagnostic>,
+    var_types: HashMap<String, Type>,
+    moved: HashSet<String>,
+}
+
+impl<'a> BorrowChecker<'a> {
+    fn check_fn(&mut self, f: &Function) {
+        self.var_types.clear();
+        self.moved.clear();
+        for p in &f.params {
+            self.var_types.insert(p.name.clone(), p.ty.clone());
+        }
+        self.check_block(&f.body);
+    }
+
+    fn check_block(&mut self, block: &Block) {
+        for stmt in &block.stmts {
+            self.check_stmt(stmt);
+        }
+        if let Some(tail) = &block.tail {
+            self.check_expr(tail, false);
+        }
+    }
+
+    fn check_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                // Binding a move-only variable moves the RHS variable if it's a Var.
+                let is_move = self.checked.expr_type(value).is_owned_move();
+                self.check_expr(value, is_move);
+                self.var_types
+                    .insert(name.clone(), self.checked.expr_type(value).clone());
+                self.moved.remove(name);
+            }
+            Stmt::Assign { name, value, .. } => {
+                let is_move = self.checked.expr_type(value).is_owned_move();
+                self.check_expr(value, is_move);
+                self.moved.remove(name);
+            }
+            Stmt::IndexAssign { target, index, value, span } => {
+                if self.moved.contains(target) {
+                    self.errors.push(Diagnostic::error(
+                        "E0260",
+                        format!("use of moved value '{}'", target),
+                        *span,
+                    ));
+                }
+                self.check_expr(index, false);
+                self.check_expr(value, false);
+            }
+            Stmt::FieldAssign { target, value, span, .. } => {
+                if self.moved.contains(target) {
+                    self.errors.push(Diagnostic::error(
+                        "E0260",
+                        format!("use of moved value '{}'", target),
+                        *span,
+                    ));
+                }
+                self.check_expr(value, false);
+            }
+            Stmt::For { start, end, body, .. } => {
+                self.check_expr(start, false);
+                self.check_expr(end, false);
+                let saved = self.moved.clone();
+                self.check_block(body);
+                self.moved = saved;
+            }
+            Stmt::While { cond, body, .. } => {
+                self.check_expr(cond, false);
+                let saved = self.moved.clone();
+                self.check_block(body);
+                self.moved = saved;
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                let is_move = self.checked.expr_type(v).is_owned_move();
+                self.check_expr(v, is_move);
+            }
+            Stmt::Print { expr, .. } | Stmt::Expr(expr) => {
+                self.check_expr(expr, false);
+            }
+            Stmt::Assert { .. } | Stmt::Assume { .. } | Stmt::Return { value: None, .. } => {}
+        }
+    }
+
+    fn check_expr(&mut self, expr: &Expr, move_var: bool) {
+        match &expr.kind {
+            ExprKind::Var(name) => {
+                if self.moved.contains(name) {
+                    self.errors.push(Diagnostic::error(
+                        "E0260",
+                        format!("use of moved value '{}'", name),
+                        expr.span,
+                    ));
+                } else if move_var
+                    && self.var_types.get(name).is_some_and(|t| t.is_owned_move())
+                {
+                    self.moved.insert(name.clone());
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                let fn_def = self.checked.fn_map.get(callee).cloned();
+                let mut mut_borrowed: HashSet<String> = HashSet::new();
+                for (i, a) in args.iter().enumerate() {
+                    let param_ty = fn_def.as_ref().and_then(|f| f.params.get(i)).map(|p| &p.ty);
+                    let is_mut_slice = matches!(param_ty, Some(Type::MutSlice(_)));
+                    let is_owned_param = param_ty.is_some_and(|t| t.is_owned_move());
+
+                    if is_mut_slice {
+                        if let ExprKind::Var(v) = &a.kind {
+                            if !mut_borrowed.insert(v.clone()) {
+                                self.errors.push(Diagnostic::error(
+                                    "E0261",
+                                    format!(
+                                        "cannot borrow '{}' as &mut more than once in the same call to '{}'",
+                                        v, callee
+                                    ),
+                                    a.span,
+                                ));
+                            }
+                        }
+                    }
+                    self.check_expr(a, is_owned_param);
+                }
+            }
+            ExprKind::MethodCall { receiver, method, args } => {
+                // `.push()`, `.pop()`, `.concat()` borrow receiver; don't move it.
+                let _ = method;
+                self.check_expr(receiver, false);
+                for a in args {
+                    self.check_expr(a, false);
+                }
+            }
+            ExprKind::Binary(_, a, b) => {
+                self.check_expr(a, false);
+                self.check_expr(b, false);
+            }
+            ExprKind::Unary(_, a)
+            | ExprKind::Len(a)
+            | ExprKind::Try(a)
+            | ExprKind::Cast { expr: a, .. }
+            | ExprKind::FieldAccess { base: a, .. } => {
+                self.check_expr(a, false);
+            }
+            ExprKind::Index { base, index } => {
+                self.check_expr(base, false);
+                self.check_expr(index, false);
+            }
+            ExprKind::If { cond, then_branch, else_branch } => {
+                self.check_expr(cond, false);
+                let base = self.moved.clone();
+                self.check_block(then_branch);
+                let after_then = self.moved.clone();
+                self.moved = base.clone();
+                if let Some(eb) = else_branch {
+                    self.check_block(eb);
+                }
+                for k in after_then {
+                    self.moved.insert(k);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.check_expr(scrutinee, false);
+                let base = self.moved.clone();
+                let mut union = base.clone();
+                for arm in arms {
+                    self.moved = base.clone();
+                    self.check_expr(&arm.body, false);
+                    for k in &self.moved {
+                        union.insert(k.clone());
+                    }
+                }
+                self.moved = union;
+            }
+            ExprKind::ArrayLit(es) => {
+                for e in es {
+                    self.check_expr(e, false);
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for (_, e) in fields {
+                    self.check_expr(e, false);
+                }
+            }
+            ExprKind::EnumLit { payload: Some(p), .. } => {
+                self.check_expr(p, false);
+            }
+            _ => {}
+        }
+    }
+}

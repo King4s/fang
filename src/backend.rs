@@ -256,7 +256,11 @@ impl<'a> RustEmitter<'a> {
         self.out.push('\n');
 
         if self.wasm_mode {
-            self.line("fn __fang_read_i64() -> i64 { 0 }\n");
+            self.line("fn __fang_read_i64() -> i64 { 0 }");
+            self.line("fn __fang_read_line() -> String { String::new() }");
+            self.line("fn __fang_fs_read(_p: &str) -> String { String::new() }");
+            self.line("fn __fang_fs_write(_p: &str, _d: &str) -> bool { false }");
+            self.line("fn __fang_ui_html(_p: &str, _t: &str, _b: &str) -> bool { false }\n");
         } else {
             self.line("fn __fang_read_i64() -> i64 {");
             self.indent += 1;
@@ -265,6 +269,21 @@ impl<'a> RustEmitter<'a> {
             self.line("let mut buf = String::new();");
             self.line("if io::stdin().read_line(&mut buf).is_err() { return 0; }");
             self.line("buf.trim().parse::<i64>().unwrap_or(0)");
+            self.indent -= 1;
+            self.line("}");
+            self.line("fn __fang_read_line() -> String {");
+            self.indent += 1;
+            self.line("let mut buf = String::new();");
+            self.line("let _ = std::io::stdin().read_line(&mut buf);");
+            self.line("buf.trim_end().to_string()");
+            self.indent -= 1;
+            self.line("}");
+            self.line("fn __fang_fs_read(p: &str) -> String { std::fs::read_to_string(p).unwrap_or_default() }");
+            self.line("fn __fang_fs_write(p: &str, d: &str) -> bool { std::fs::write(p, d).is_ok() }");
+            self.line("fn __fang_ui_html(p: &str, t: &str, b: &str) -> bool {");
+            self.indent += 1;
+            self.line("let html = format!(\"<!doctype html><html><head><meta charset=utf-8><title>{}</title><style>body{{font-family:system-ui;background:#0f1218;color:#f1f5f9;padding:32px}}.card{{background:#181d27;border:1px solid #2c3444;border-radius:12px;padding:24px;max-width:720px}}</style></head><body><div class=card><h1>{}</h1><pre>{}</pre></div></body></html>\", t, t, b);");
+            self.line("std::fs::write(p, html).is_ok()");
             self.indent -= 1;
             self.line("}\n");
         }

@@ -274,6 +274,13 @@ fn collect_modified_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_modified_in_expr(&arm.body, out);
             }
         }
+        ExprKind::MethodCall { receiver, method, .. }
+            if matches!(method.as_str(), "push" | "pop") =>
+        {
+            if let ExprKind::Var(name) = &receiver.kind {
+                out.insert(name.clone());
+            }
+        }
         _ => {}
     }
 }

@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "fang"
-version = "0.3.0"
+version = "1.0.0"
 
 [[package]]
 name = "fang-calc-gui"

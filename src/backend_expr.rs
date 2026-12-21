@@ -12,6 +12,7 @@ impl<'a> RustEmitter<'a> {
                     n.to_string()
                 }
             }
+            ExprKind::FloatLit(s) => format!("{}_f64", s),
             ExprKind::BoolLit(b) => b.to_string(),
             ExprKind::StrLit(s) => format!("\"{}\"", escape_rust_str(s)),
             ExprKind::Var(name) => name.clone(),
@@ -76,7 +77,7 @@ impl<'a> RustEmitter<'a> {
                     format!("if {} {{ {} }}", c, th)
                 }
             }
-            ExprKind::EnumLit { enum_name, variant, payload } => match payload {
+            ExprKind::EnumLit { enum_name, variant, payload, .. } => match payload {
                 Some(p) => format!("{}::{}({})", enum_name, variant, self.fmt_expr(p)),
                 None => format!("{}::{}", enum_name, variant),
             },
@@ -97,8 +98,37 @@ impl<'a> RustEmitter<'a> {
             }
             ExprKind::Forall { .. } => "true".into(),
             ExprKind::Call { callee, args } => {
-                if callee == "read_i64" {
-                    return "__fang_read_i64()".into();
+                match callee.as_str() {
+                    "read_i64" => return "__fang_read_i64()".into(),
+                    "read_line" => return "__fang_read_line()".into(),
+                    "vec_new" => return "Vec::new()".into(),
+                    "sqrt_f64" if args.len() == 1 => {
+                        return format!("({}).sqrt()", self.fmt_expr(&args[0]));
+                    }
+                    "str_from" if args.len() == 1 => {
+                        return format!("String::from({})", self.fmt_expr(&args[0]));
+                    }
+                    "str_concat" if args.len() == 2 => {
+                        return format!("format!(\"{{}}{{}}\", {}, {})", self.fmt_expr(&args[0]), self.fmt_expr(&args[1]));
+                    }
+                    "str_len" if args.len() == 1 => {
+                        return format!("({}).len()", self.fmt_expr(&args[0]));
+                    }
+                    "fs_read" if args.len() == 1 => {
+                        return format!("__fang_fs_read(&({}))", self.fmt_expr(&args[0]));
+                    }
+                    "fs_write" if args.len() == 2 => {
+                        return format!("__fang_fs_write(&({}), &({}))", self.fmt_expr(&args[0]), self.fmt_expr(&args[1]));
+                    }
+                    "ui_write_html" if args.len() == 3 => {
+                        return format!(
+                            "__fang_ui_html(&({}), &({}), &({}))",
+                            self.fmt_expr(&args[0]),
+                            self.fmt_expr(&args[1]),
+                            self.fmt_expr(&args[2])
+                        );
+                    }
+                    _ => {}
                 }
                 let mut formatted = Vec::new();
                 let fn_def = self.checked.fn_map.get(callee);
@@ -120,6 +150,50 @@ impl<'a> RustEmitter<'a> {
                     }
                 }
                 format!("{}({})", callee, formatted.join(", "))
+            }
+            ExprKind::MethodCall { receiver, method, args } => {
+                let recv = self.fmt_expr(receiver);
+                match method.as_str() {
+                    "push" if args.len() == 1 => format!("{}.push({})", recv, self.fmt_expr(&args[0])),
+                    "pop" => {
+                        if self.in_verified_fn {
+                            format!("unsafe {{ {}.pop().unwrap_unchecked() }}", recv)
+                        } else {
+                            format!("{}.pop().unwrap()", recv)
+                        }
+                    }
+                    "concat" if args.len() == 1 => {
+                        format!("format!(\"{{}}{{}}\", {}, {})", recv, self.fmt_expr(&args[0]))
+                    }
+                    _ => {
+                        let a: Vec<String> = args.iter().map(|e| self.fmt_expr(e)).collect();
+                        format!("{}.{}({})", recv, method, a.join(", "))
+                    }
+                }
+            }
+            ExprKind::Try(inner) => {
+                let val = self.fmt_expr(inner);
+                if let Type::Enum(ename) = self.checked.expr_type(inner) {
+                    if let Some(def) = self.checked.enum_map.get(ename) {
+                        if def.variants.iter().any(|v| v.name == "Ok")
+                            && def.variants.iter().any(|v| v.name == "Err")
+                        {
+                            return format!(
+                                "match ({}) {{ {}::Ok(__v) => __v, {}::Err(__e) => return {}::Err(__e) }}",
+                                val, ename, ename, ename
+                            );
+                        }
+                        if def.variants.iter().any(|v| v.name == "Some")
+                            && def.variants.iter().any(|v| v.name == "None")
+                        {
+                            return format!(
+                                "match ({}) {{ {}::Some(__v) => __v, {}::None => return {}::None }}",
+                                val, ename, ename, ename
+                            );
+                        }
+                    }
+                }
+                format!("({})?", val)
             }
             ExprKind::Index { base, index } => {
                 let b = self.fmt_expr(base);
@@ -228,13 +302,17 @@ pub(crate) fn rust_type(ty: &Type) -> String {
         Type::U32 => "u32".into(),
         Type::U8 => "u8".into(),
         Type::Usize => "usize".into(),
+        Type::F64 => "f64".into(),
         Type::Bool => "bool".into(),
         Type::Str => "&str".into(),
+        Type::String => "String".into(),
         Type::Unit => "()".into(),
         Type::Slice(t) => format!("&[{}]", rust_type(t)),
         Type::MutSlice(t) => format!("&mut [{}]", rust_type(t)),
         Type::Array(t, n) => format!("[{}; {}]", rust_type(t), n),
+        Type::Vec(t) => format!("Vec<{}>", rust_type(t)),
         Type::Struct(name) | Type::Enum(name) => name.clone(),
+        Type::Generic(name, _) => name.clone(),
     }
 }
 

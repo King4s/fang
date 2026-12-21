@@ -4,7 +4,7 @@ use crate::ast::{Block, Diagnostic, Expr, ExprKind, Program, Stmt, Type};
 
 pub(crate) fn resolve_type(ty: &mut Type, enums: &HashSet<String>) {
     match ty {
-        Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) => {
+        Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) | Type::Vec(inner) => {
             resolve_type(inner, enums);
         }
         Type::Struct(name) if enums.contains(name) => {
@@ -57,8 +57,17 @@ fn resolve_expr_types(expr: &mut Expr, enums: &HashSet<String>) {
             resolve_expr_types(a, enums);
             resolve_expr_types(b, enums);
         }
-        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::FieldAccess { base: a, .. } => {
+        ExprKind::Unary(_, a)
+        | ExprKind::Len(a)
+        | ExprKind::Try(a)
+        | ExprKind::FieldAccess { base: a, .. } => {
             resolve_expr_types(a, enums);
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            resolve_expr_types(receiver, enums);
+            for a in args {
+                resolve_expr_types(a, enums);
+            }
         }
         ExprKind::Index { base, index } => {
             resolve_expr_types(base, enums);
@@ -176,4 +185,235 @@ fn reaches_target(
     }
     path.pop();
     false
+}
+
+/// Typecheck built-in method calls (`vec.push`, `vec.pop`, `s.concat`) and `?` try expressions.
+pub(crate) fn check_method_call(
+    tc: &mut crate::typecheck::TypeChecker,
+    receiver: &Expr,
+    method: &str,
+    args: &[Expr],
+    span: crate::ast::Span,
+) -> Type {
+    let rty = tc.check_expr(receiver, None);
+    let check_mut_var = |tc: &mut crate::typecheck::TypeChecker| {
+        if let ExprKind::Var(name) = &receiver.kind {
+            if let Some(b) = tc.lookup(name) {
+                if !b.mutable {
+                    tc.errors.push(Diagnostic::error(
+                        "E0240",
+                        format!("cannot call mutating method '{}' on immutable '{}'", method, name),
+                        span,
+                    ));
+                }
+            }
+        }
+    };
+    match (&rty, method) {
+        (Type::Vec(elem), "push") => {
+            check_mut_var(tc);
+            if args.len() != 1 {
+                tc.errors.push(Diagnostic::error(
+                    "E0237",
+                    format!("Vec::push expects 1 argument, got {}", args.len()),
+                    span,
+                ));
+            } else {
+                let at = tc.check_expr(&args[0], Some(elem));
+                tc.expect_type(&at, elem, args[0].span, "Vec::push argument");
+            }
+            Type::Unit
+        }
+        (Type::Vec(elem), "pop") => {
+            check_mut_var(tc);
+            if !args.is_empty() {
+                tc.errors.push(Diagnostic::error(
+                    "E0237",
+                    format!("Vec::pop expects 0 arguments, got {}", args.len()),
+                    span,
+                ));
+            }
+            (**elem).clone()
+        }
+        (Type::String | Type::Str, "concat") => {
+            if args.len() != 1 {
+                tc.errors.push(Diagnostic::error(
+                    "E0237",
+                    format!("concat expects 1 argument, got {}", args.len()),
+                    span,
+                ));
+            } else {
+                let at = tc.check_expr(&args[0], Some(&Type::Str));
+                if !matches!(at, Type::Str | Type::String) {
+                    tc.errors.push(Diagnostic::error(
+                        "E0238",
+                        format!("concat expects &str or String, found {}", at),
+                        args[0].span,
+                    ));
+                }
+            }
+            Type::String
+        }
+        _ => {
+            tc.errors.push(Diagnostic::error(
+                "E0236",
+                format!("no method '{}' on type {}", method, rty),
+                span,
+            ));
+            for a in args {
+                tc.check_expr(a, None);
+            }
+            Type::Unit
+        }
+    }
+}
+
+pub(crate) fn check_builtin_call(
+    tc: &mut crate::typecheck::TypeChecker,
+    callee: &str,
+    args: &[Expr],
+    expected: Option<&Type>,
+    span: crate::ast::Span,
+) -> Option<Type> {
+    let check_not_spec = |tc: &mut crate::typecheck::TypeChecker| {
+        if tc.in_spec {
+            tc.errors.push(Diagnostic::error(
+                "E0233",
+                format!("runtime built-in '{}' cannot be called inside contracts/specs", callee),
+                span,
+            ));
+        }
+    };
+    match callee {
+        "read_i64" => {
+            check_not_spec(tc);
+            if !args.is_empty() {
+                tc.errors.push(Diagnostic::error("E0237", format!("read_i64 expects 0 args, got {}", args.len()), span));
+            }
+            Some(Type::I64)
+        }
+        "vec_new" => {
+            check_not_spec(tc);
+            if !args.is_empty() {
+                tc.errors.push(Diagnostic::error("E0237", format!("vec_new expects 0 args, got {}", args.len()), span));
+            }
+            if let Some(Type::Vec(elem)) = expected {
+                Some(Type::Vec(elem.clone()))
+            } else {
+                Some(Type::Vec(Box::new(Type::I64)))
+            }
+        }
+        "sqrt_f64" => {
+            if args.len() != 1 {
+                tc.errors.push(Diagnostic::error("E0237", format!("sqrt_f64 expects 1 arg, got {}", args.len()), span));
+            } else {
+                let t = tc.check_expr(&args[0], Some(&Type::F64));
+                tc.expect_type(&t, &Type::F64, args[0].span, "sqrt_f64 argument");
+            }
+            Some(Type::F64)
+        }
+        "str_from" => {
+            check_not_spec(tc);
+            if args.len() != 1 {
+                tc.errors.push(Diagnostic::error("E0237", format!("str_from expects 1 arg, got {}", args.len()), span));
+            } else {
+                let t = tc.check_expr(&args[0], Some(&Type::Str));
+                if !matches!(t, Type::Str | Type::String) {
+                    tc.expect_type(&t, &Type::Str, args[0].span, "str_from argument");
+                }
+            }
+            Some(Type::String)
+        }
+        "str_concat" => {
+            check_not_spec(tc);
+            if args.len() != 2 {
+                tc.errors.push(Diagnostic::error("E0237", format!("str_concat expects 2 args, got {}", args.len()), span));
+            } else {
+                for a in args {
+                    let t = tc.check_expr(a, Some(&Type::Str));
+                    if !matches!(t, Type::Str | Type::String) {
+                        tc.expect_type(&t, &Type::Str, a.span, "str_concat argument");
+                    }
+                }
+            }
+            Some(Type::String)
+        }
+        "str_len" => {
+            check_not_spec(tc);
+            if args.len() != 1 {
+                tc.errors.push(Diagnostic::error("E0237", format!("str_len expects 1 arg, got {}", args.len()), span));
+            } else {
+                let t = tc.check_expr(&args[0], Some(&Type::Str));
+                if !matches!(t, Type::Str | Type::String) {
+                    tc.expect_type(&t, &Type::Str, args[0].span, "str_len argument");
+                }
+            }
+            Some(Type::Usize)
+        }
+        "read_line" => {
+            check_not_spec(tc);
+            Some(Type::String)
+        }
+        "fs_read" => {
+            check_not_spec(tc);
+            if args.len() == 1 {
+                let _ = tc.check_expr(&args[0], Some(&Type::Str));
+            } else {
+                tc.errors.push(Diagnostic::error("E0237", "fs_read expects 1 path arg", span));
+            }
+            Some(Type::String)
+        }
+        "fs_write" => {
+            check_not_spec(tc);
+            if args.len() == 2 {
+                let _ = tc.check_expr(&args[0], Some(&Type::Str));
+                let _ = tc.check_expr(&args[1], Some(&Type::Str));
+            } else {
+                tc.errors.push(Diagnostic::error("E0237", "fs_write expects 2 args (path, data)", span));
+            }
+            Some(Type::Bool)
+        }
+        "ui_write_html" => {
+            check_not_spec(tc);
+            if args.len() == 3 {
+                for a in args {
+                    let _ = tc.check_expr(a, Some(&Type::Str));
+                }
+            } else {
+                tc.errors.push(Diagnostic::error("E0237", "ui_write_html expects 3 args (path, title, body)", span));
+            }
+            Some(Type::Bool)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn check_try_expr(
+    tc: &mut crate::typecheck::TypeChecker,
+    inner: &Expr,
+    span: crate::ast::Span,
+) -> Type {
+    let ty = tc.check_expr(inner, None);
+    let ename = match &ty {
+        Type::Enum(n) => n.clone(),
+        other => {
+            tc.errors.push(Diagnostic::error(
+                "E0251",
+                format!("'?' operator requires an enum (Result/Option), found {}", other),
+                span,
+            ));
+            return Type::Unit;
+        }
+    };
+    if let Some(def) = tc.enum_map.get(&ename) {
+        if let Some(ok_v) = def.variants.iter().find(|v| v.name == "Ok" || v.name == "Some") {
+            return ok_v.payload.clone().unwrap_or(Type::Unit);
+        }
+    }
+    tc.errors.push(Diagnostic::error(
+        "E0251",
+        format!("'?' operator requires enum '{}' to have an Ok(T) or Some(T) variant", ename),
+        span,
+    ));
+    Type::Unit
 }

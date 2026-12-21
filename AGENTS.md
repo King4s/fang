@@ -1,37 +1,19 @@
-# AGENTS.md — Working with Fang
+# AGENTS.md — Working with Fang v1.0
 
-**Fang v0.3** is a cross-platform, multi-agent verified systems language (Windows, Linux, macOS, WASM32) with zero external Rust dependencies.
+**Fang v1.0** is a zero-dependency, cross-platform (Windows, Linux, macOS, WASM32), multi-agent verified systems language.
 
-## Commands (Works for Any AI Agent)
+## Commands (Any AI Agent)
 
-- Verify (JSON + `fix_hint`): `fang check [file.fg] --format json`
-- Verify + run `#[test]` functions: `fang test [file.fg] --format json`
-- Inspect APIs, contracts, and proof status: `fang explain [file.fg] --format json`
+- Verify (incremental JSON + `fix_hint`): `fang check [file.fg] --cache --format json`
+- Verify + run `#[test]`: `fang test [file.fg] --format json`
+- Explain APIs & proof status: `fang explain [file.fg] --format json`
 - Build & run natively: `fang run [file.fg]` (or `--interp`)
-- Cross-compile WASM: `fang build [file.fg] --target wasm32-unknown-unknown -o out.wasm`
-- Built-in MCP server (5 tools): `fang mcp`
+- Export to C / TS(WASM) / Python / Rust: `fang bindgen <file.fg> --lang c|ts|python|rust -o <dir>`
+- Portable C11 emit: `fang build <file.fg> --backend c --emit-c`
+- Toolchain diagnostics: `fang doctor`
+- LSP server (VS Code/Cursor/Windsurf): `fang lsp`
+- MCP server (7 tools): `fang mcp` (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`)
 
-## Embedded Standard Library
+## Embedded Stdlib
 
-- `import "std/math.fg";` (`min_i64`, `max_i64`, `clamp_i64`, `abs_i64`, `midpoint_usize`)
-- `import "std/option.fg";` (`OptionI64`, `OptionUsize`, `unwrap_or_i64`, `unwrap_or_usize`, `is_some_i64`)
-- `import "std/slice.fg";` (`slice_at_i64`, `slice_fill_i64`)
-
-## MCP Configuration
-
-```json
-{
-  "mcpServers": {
-    "fang": {
-      "command": "fang",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-## Repo Rules
-
-- Keep every `.rs` file in `src/` strictly **<= 750 lines**.
-- Keep `Cargo.toml` free of external dependencies unless explicitly approved.
-- Never make the prover claim `Proved` on overflow or approximation.
+`std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/ui.fg`

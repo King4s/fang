@@ -15,6 +15,18 @@ impl<'a> VcGen<'a> {
         let ty = self.checked.expr_type(expr).clone();
         match &expr.kind {
             ExprKind::IntLit(n) => SymVal::Int(Term::Int(*n)),
+            ExprKind::FloatLit(s) => {
+                // Model exact zero float as 0 so `b != 0.0` / `x >= 0.0` proofs work soundly.
+                if let Ok(v) = s.parse::<f64>() {
+                    if v == 0.0 {
+                        return SymVal::Int(Term::Int(0));
+                    }
+                    if v.fract() == 0.0 && v.abs() < 1e15 {
+                        return SymVal::Int(Term::Int(v as i128));
+                    }
+                }
+                SymVal::Int(Term::Var(self.fresh_name("flt")))
+            }
             ExprKind::BoolLit(b) => SymVal::Bool(Formula::Bool(*b)),
             ExprKind::StrLit(_) => SymVal::Int(Term::Var(self.fresh_name("str"))),
             ExprKind::Var(name) => self.env.get(name).cloned().unwrap_or_else(|| {
@@ -107,10 +119,68 @@ impl<'a> VcGen<'a> {
             ExprKind::Call { callee, args } => {
                 self.eval_call(callee, args, &ty, expr.span, check_runtime)
             }
+            ExprKind::MethodCall { receiver, method, args } => {
+                match method.as_str() {
+                    "push" => {
+                        let val = args.first().map(|a| self.eval_term(a, check_runtime)).unwrap_or(Term::Int(0));
+                        if let ExprKind::Var(name) = &receiver.kind {
+                            let old = self
+                                .env
+                                .get(name)
+                                .cloned()
+                                .unwrap_or_else(|| SymVal::Int(Term::Var(name.clone())))
+                                .into_term();
+                            let old_len = Term::Len(Box::new(old.clone()));
+                            let next = Term::Store(Box::new(old), Box::new(old_len.clone()), Box::new(val));
+                            self.seq_facts.push(Formula::Eq(
+                                Term::Len(Box::new(next.clone())),
+                                Term::add(old_len, Term::Int(1)),
+                            ));
+                            self.env.insert(name.clone(), SymVal::Int(next));
+                        }
+                        SymVal::Int(Term::Int(0))
+                    }
+                    "pop" => {
+                        if let ExprKind::Var(name) = &receiver.kind {
+                            let old = self
+                                .env
+                                .get(name)
+                                .cloned()
+                                .unwrap_or_else(|| SymVal::Int(Term::Var(name.clone())))
+                                .into_term();
+                            let old_len = Term::Len(Box::new(old.clone()));
+                            if check_runtime {
+                                self.emit(
+                                    VcKind::BoundsCheck,
+                                    format!("Vec '{}' is non-empty before pop()", name),
+                                    expr.span,
+                                    Formula::Gt(old_len.clone(), Term::Int(0)),
+                                );
+                            }
+                            let elem = Term::Select(Box::new(old), Box::new(Term::sub(old_len.clone(), Term::Int(1))));
+                            let next = Term::Var(self.fresh_name(name));
+                            self.seq_facts.push(Formula::Eq(
+                                Term::Len(Box::new(next.clone())),
+                                Term::sub(old_len, Term::Int(1)),
+                            ));
+                            self.env.insert(name.clone(), SymVal::Int(next));
+                            SymVal::Int(elem)
+                        } else {
+                            self.fresh_sym("pop", &ty)
+                        }
+                    }
+                    _ => self.fresh_sym("method", &ty),
+                }
+            }
+            ExprKind::Try(inner) => {
+                let sv = self.eval_term(inner, check_runtime);
+                SymVal::Int(Term::Payload(Box::new(sv)))
+            }
             ExprKind::EnumLit {
                 enum_name,
                 variant,
                 payload,
+                ..
             } => {
                 let sym = Term::Var(self.fresh_name(enum_name));
                 let tag = self
@@ -483,8 +553,41 @@ impl<'a> VcGen<'a> {
         span: Span,
         check_runtime: bool,
     ) -> SymVal {
-        if callee == "read_i64" {
-            return self.fresh_sym("stdin", &Type::I64);
+        match callee {
+            "read_i64" => return self.fresh_sym("stdin", &Type::I64),
+            "vec_new" => {
+                let arr = Term::Var(self.fresh_name("vec"));
+                self.seq_facts.push(Formula::Eq(Term::Len(Box::new(arr.clone())), Term::Int(0)));
+                return SymVal::Int(arr);
+            }
+            "sqrt_f64" => {
+                if let Some(arg) = args.first() {
+                    let t = self.eval_term(arg, check_runtime);
+                    if check_runtime {
+                        self.emit(
+                            VcKind::Assertion,
+                            "sqrt_f64 argument is non-negative (x >= 0.0)",
+                            span,
+                            Formula::Ge(t, Term::Int(0)),
+                        );
+                    }
+                }
+                return self.fresh_sym("sqrt", &Type::F64);
+            }
+            "str_from" | "str_concat" | "read_line" | "fs_read" => {
+                for a in args {
+                    let _ = self.eval_expr(a, check_runtime);
+                }
+                return self.fresh_sym("str", &Type::String);
+            }
+            "str_len" => return self.fresh_sym("strlen", &Type::Usize),
+            "fs_write" | "ui_write_html" => {
+                for a in args {
+                    let _ = self.eval_expr(a, check_runtime);
+                }
+                return SymVal::Bool(Formula::Atom(self.fresh_name("io_ok")));
+            }
+            _ => {}
         }
 
         if let Some(sp) = self.checked.spec_map.get(callee).cloned() {

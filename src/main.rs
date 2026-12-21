@@ -22,13 +22,29 @@ fn main() {
         process::exit(0);
     }
 
-    let exit_code = match args[0].as_str() {
+    // Run compiler passes on a dedicated 16 MB stack thread so deep `if/else if` chains
+    // never trip Windows' 1 MB default main-thread stack in debug builds.
+    let exit_code = std::thread::Builder::new()
+        .name("fang-main".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || run_cli(&args))
+        .expect("failed to spawn fang worker thread")
+        .join()
+        .unwrap_or(1);
+    process::exit(exit_code);
+}
+
+fn run_cli(args: &[String]) -> i32 {
+    match args[0].as_str() {
         "check" => cmd_check(&args[1..]),
         "test" => cmd_test(&args[1..]),
         "explain" => cli_cmd::cmd_explain(&args[1..]),
         "build" => cmd_build(&args[1..]),
         "run" => cmd_run(&args[1..]),
+        "lsp" => cli_cmd::cmd_lsp(),
         "mcp" => cli_cmd::cmd_mcp(),
+        "bindgen" => cli_cmd::cmd_bindgen(&args[1..]),
+        "doctor" => cli_cmd::cmd_doctor(),
         "agent-setup" => cli_cmd::cmd_agent_setup(&args[1..]),
         "init" => cli_cmd::cmd_init(&args[1..]),
         "targets" => cli_cmd::cmd_targets(),
@@ -45,8 +61,7 @@ fn main() {
             cli_cmd::print_help();
             1
         }
-    };
-    process::exit(exit_code);
+    }
 }
 
 pub(crate) fn parse_solver(s: &str) -> Result<SolverMode, String> {
@@ -182,6 +197,7 @@ fn cmd_check(args: &[String]) -> i32 {
     let mut emit_smt = false;
     let mut verbose = false;
     let mut json_mode = false;
+    let mut use_cache = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -214,6 +230,7 @@ fn cmd_check(args: &[String]) -> i32 {
                     }
                 }
             }
+            "--cache" => use_cache = true,
             "--emit-smt" => emit_smt = true,
             "--verbose" | "-v" => verbose = true,
             flag if flag.starts_with('-') => {
@@ -231,11 +248,18 @@ fn cmd_check(args: &[String]) -> i32 {
     if emit_smt && !json_mode {
         print!("{}", emit_all_smtlib2(&checked));
     }
-    let report = verify_program(&checked, solver);
+    let (report, hits) = if use_cache {
+        fang::cache::verify_program_cached(&checked, solver, Path::new(".fang-cache/verify.cache"))
+    } else {
+        (verify_program(&checked, solver), 0)
+    };
     if json_mode {
         println!("{}", report_to_json(&files, &report).to_json());
     } else {
         print_report(&files, &report, verbose);
+        if use_cache && hits > 0 {
+            println!("Cache hits: {} unchanged function(s) reused", hits);
+        }
     }
     if report.is_ok() { 0 } else { 1 }
 }
@@ -397,6 +421,8 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut release = false;
     let mut unproved = false;
     let mut emit_rs = false;
+    let mut emit_c = false;
+    let mut use_c_backend = false;
     let mut emit_smt = false;
     let mut solver = SolverMode::Builtin;
 
@@ -419,6 +445,17 @@ fn cmd_build(args: &[String]) -> i32 {
                 };
                 target = TargetSpec::from_str(val);
             }
+            "--backend" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()) {
+                    Some("c") | Some("c11") => use_c_backend = true,
+                    Some("rust") => use_c_backend = false,
+                    _ => {
+                        eprintln!("error: --backend expects 'rust' or 'c'");
+                        return 1;
+                    }
+                }
+            }
             "--solver" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -436,6 +473,7 @@ fn cmd_build(args: &[String]) -> i32 {
             "--release" => release = true,
             "--unproved" => unproved = true,
             "--emit-rs" => emit_rs = true,
+            "--emit-c" => emit_c = true,
             "--emit-smt" => emit_smt = true,
             flag if flag.starts_with('-') => {
                 eprintln!("error: unknown flag '{}'", flag);
@@ -471,6 +509,26 @@ fn cmd_build(args: &[String]) -> i32 {
     }
 
     let out_path = output.unwrap_or_else(|| default_output_path(&path, &target));
+    if emit_c {
+        let c_path = out_path.with_extension("c");
+        let c_opts = CodegenOptions {
+            target: target.clone(),
+            release,
+            verified: !unproved,
+            emit_rs: Some(c_path.clone()),
+            output_path: out_path.clone(),
+        };
+        let c_src = fang::backend_c::CBackend.emit_source(&checked, &c_opts);
+        if let Err(e) = fs::write(&c_path, c_src) {
+            eprintln!("error: failed to write {}: {}", c_path.display(), e);
+            return 1;
+        }
+        println!("Wrote C11 source to {}", c_path.display());
+        if use_c_backend && !output_requested(args) {
+            return 0;
+        }
+    }
+
     let rs_path = if emit_rs {
         Some(out_path.with_extension("generated.rs"))
     } else {
@@ -484,12 +542,16 @@ fn cmd_build(args: &[String]) -> i32 {
         emit_rs: rs_path,
         output_path: out_path,
     };
-    let backend = RustNativeBackend;
-    match backend.build(&checked, &opts) {
+    let res = if use_c_backend {
+        fang::backend_c::CBackend.build(&checked, &opts)
+    } else {
+        RustNativeBackend.build(&checked, &opts)
+    };
+    match res {
         Ok(art) => {
-            println!("Built {} ({})", art.output_path.display(), backend.name());
+            println!("Built {}", art.output_path.display());
             if let Some(rp) = art.rust_path {
-                println!("Wrote generated Rust source to {}", rp.display());
+                println!("Wrote generated source to {}", rp.display());
             }
             0
         }
@@ -498,6 +560,10 @@ fn cmd_build(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn output_requested(args: &[String]) -> bool {
+    args.iter().any(|a| a == "-o" || a == "--output")
 }
 
 fn cmd_run(args: &[String]) -> i32 {

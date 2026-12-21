@@ -1,24 +1,22 @@
-# Fang v0.3
+# Fang v1.0
 
-**Fang** is a lightweight, **cross-platform** (Windows, Linux, macOS, WebAssembly) and **multi-agent** verified systems language inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle).
+**Fang** is a lightweight, zero-dependency, **cross-platform** (Windows, Linux, macOS, WebAssembly) and **multi-agent** verified systems language inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle).
 
-Any AI model or editor — **Claude Code, Gemini / Antigravity, Codex, Cursor, Windsurf**, or your own scripts — can verify, test, explain, run, and compile Fang code via `--format json` or the built-in stdio MCP server (`fang mcp`).
+Any AI model or editor — **Claude Code, Gemini / Antigravity, Codex, Cursor, Windsurf, VS Code**, or custom tools — can write, formally verify, test, explain, and export Fang code to **C, TypeScript (WASM), Python, or Rust**.
 
-## What's New in v0.3
+## Highlights in v1.0
 
-- **Smarter prover (pure Rust, zero deps)**:
-  - **Array read-after-write** (McCarthy `store`/`select` axioms)
-  - **Bounded quantifiers**: `forall k in lo..hi { P(k) }` in `requires`/`ensures`/`invariant` (proves properties across entire slices!)
-  - **Sound interval multiplication** for `a * b` overflow checks when operands are bounded
-  - **Mutual recursion detection** (`a -> b -> a`) on `#[total]` functions
-- **Richer language**:
-  - `enum` and exhaustive `match` (compile-time error if a variant is missed)
-  - `for i in start..end invariant { ... } { ... }` loops
-  - Struct field mutation (`c.val = c.val + 1;`)
-  - **Embedded verified standard library**: `import "std/math.fg";`, `import "std/option.fg";`, `import "std/slice.fg";`
-- **Better tooling & distribution**:
-  - `fang explain [file.fg] --format json` and `fang_explain` MCP tool (5 MCP tools total)
-  - Automated **Windows / Linux / macOS GitHub Releases** workflow (`.github/workflows/release.yml`)
+- **Rich Verified Language**: `i64`/`u64`/`i32`/`u32`/`u8`/`usize`, **`f64`**, **`Vec<T>`**, **`String`/`&str`**, **generics** (`Option<T>`, `Result<T, E>` + `?` operator), `enum` + exhaustive `match`, `struct` mutation, `for` & `while` loops, bitwise/shifts, `forall` bounded quantifiers, `#[total]`, `#[test]`, and **ownership/borrow checking** (`E0260` use-after-move, `E0261` mutable aliasing).
+- **Zero-Dependency Proof Engine**: Built-in LIA/Bool SMT solver with McCarthy array axioms, array-index congruence, Skolemization, sound interval multiplication, mutual recursion detection, incremental FNV-1a cache (`--cache`), optional Z3 (`--solver auto`), and a **220-program differential soundness fuzzer**.
+- **Best-in-Class Multi-Agent & Editor DX**:
+  - `fang lsp` (stdio LSP server + included VS Code/Cursor/Windsurf extension in [`editors/vscode/`](editors/vscode/))
+  - `fang mcp` (7 stdio MCP tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`)
+  - `--format json` with counterexamples and actionable `fix_hint` suggestions
+- **Portable Backends & Cross-Language Export**:
+  - `RustNativeBackend` (Windows `.exe`, Linux ELF, macOS, WASM32)
+  - `CBackend` (`--backend c` / `--emit-c`) — portable C11 output
+  - `fang bindgen <file.fg> --lang c|ts|python|rust` — export verified modules anywhere!
+- **Embedded Standard Library**: `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/ui.fg`.
 
 ## Quick Start
 
@@ -26,38 +24,25 @@ Any AI model or editor — **Claude Code, Gemini / Antigravity, Codex, Cursor, W
 # Install globally
 cargo install --path . --force
 
-# Verify full functional correctness over a whole slice
-fang check examples/buffer_clamp.fg
+# Check toolchain
+fang doctor
 
-# Verify & test enums, match, stdlib, interval mul, and struct mutation
-fang test examples/option_search.fg
-fang run examples/option_search.fg
+# Verify, test & run the full v1.0 showcase
+fang check examples/v1_showcase.fg --cache
+fang test examples/v1_showcase.fg
+fang run examples/v1_showcase.fg
 
-# Machine-readable JSON with counterexamples and fix_hint for any AI
-fang check examples/failing_demo.fg --format json
-fang explain examples/option_search.fg --format json
+# Export verified functions to C, TypeScript/WASM, Python, or Rust
+fang bindgen examples/clamp.fg --lang ts -o dist/ts
+fang bindgen examples/clamp.fg --lang python -o dist/py
+fang bindgen examples/clamp.fg --lang c -o dist/c
 
-# Cross-compile to WebAssembly
-fang build examples/clamp.fg --target wasm32-unknown-unknown -o target/clamp.wasm
-
-# Start MCP server for any AI assistant
+# Start LSP (editors) or MCP (any AI assistant)
+fang lsp
 fang mcp
 ```
 
-## Connect Any AI Agent (MCP)
-
-```json
-{
-  "mcpServers": {
-    "fang": {
-      "command": "fang",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-Exposed MCP tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_build`.
+See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## License
 

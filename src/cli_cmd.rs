@@ -17,13 +17,16 @@ pub fn print_help() {
         "fang {} — Cross-platform, multi-agent verified systems language (inspired by Rattle)
 
 USAGE:
-    fang check       [file.fg] [--format text|json] [--solver builtin|z3|auto] [--emit-smt] [--verbose]
+    fang check       [file.fg] [--cache] [--format text|json] [--solver builtin|z3|auto] [--emit-smt] [--verbose]
     fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
     fang explain     [file.fg] [--format text|json] [--solver builtin|z3|auto]
-    fang build       [file.fg] [-o <out>] [--release] [--target <triple>] [--unproved]
-                               [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
+    fang build       [file.fg] [-o <out>] [--backend rust|c] [--emit-c] [--release] [--target <triple>]
+                               [--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
     fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
-    fang mcp                   Start built-in stdio MCP server (works with any AI client)
+    fang bindgen     <file.fg> --lang c|ts|python|rust [-o <dir>]
+    fang lsp                   Start stdio Language Server (VS Code / Cursor / Windsurf)
+    fang mcp                   Start built-in stdio MCP server (7 tools for any AI)
+    fang doctor                Check local toolchain (rustc, wasm32, z3, gcc/clang)
     fang agent-setup [dir]     Generate AGENTS.md, CLAUDE.md, GEMINI.md
     fang init        <dir>     Scaffold a new Fang project
     fang targets               List installed rustc targets
@@ -31,6 +34,103 @@ USAGE:
     fang --help",
         VERSION
     );
+}
+
+pub fn cmd_lsp() -> i32 {
+    if let Err(e) = fang::lsp::run_lsp_server() {
+        eprintln!("lsp error: {}", e);
+        1
+    } else {
+        0
+    }
+}
+
+pub fn cmd_doctor() -> i32 {
+    use std::process::Command;
+    println!("Fang {} toolchain doctor:", VERSION);
+    let check_tool = |cmd: &str, args: &[&str], label: &str| {
+        match Command::new(cmd).args(args).output() {
+            Ok(o) if o.status.success() => {
+                let first = String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("ok")
+                    .trim()
+                    .to_string();
+                println!("  [OK     ] {:<14} {}", label, first);
+            }
+            _ => println!("  [MISSING] {:<14} (optional)", label),
+        }
+    };
+    check_tool("rustc", &["--version"], "rustc");
+    check_tool("z3", &["--version"], "z3");
+    check_tool("gcc", &["--version"], "gcc");
+    check_tool("clang", &["--version"], "clang");
+    let targets = detect_installed_targets();
+    let has_wasm = targets.iter().any(|t| t == "wasm32-unknown-unknown");
+    if has_wasm {
+        println!("  [OK     ] {:<14} wasm32-unknown-unknown installed", "wasm32");
+    } else {
+        println!("  [MISSING] {:<14} run: rustup target add wasm32-unknown-unknown", "wasm32");
+    }
+    println!("  [OK     ] {:<14} {} modules embedded", "stdlib", fang::stdlib::list_modules().len());
+    0
+}
+
+pub fn cmd_bindgen(args: &[String]) -> i32 {
+    let mut file: Option<PathBuf> = None;
+    let mut lang: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--lang" => {
+                i += 1;
+                lang = args.get(i).cloned();
+            }
+            "-o" | "--output" => {
+                i += 1;
+                out_dir = args.get(i).map(PathBuf::from);
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("error: unknown flag '{}'", flag);
+                return 1;
+            }
+            p => file = Some(PathBuf::from(p)),
+        }
+        i += 1;
+    }
+
+    let Some(lang) = lang else {
+        eprintln!("error: missing --lang (c, ts, python, or rust)");
+        return 1;
+    };
+    let Ok((entry, files, checked)) = load_checked(file.as_deref(), false) else {
+        return 1;
+    };
+    let report = verify_program(&checked, SolverMode::Builtin);
+    if !report.is_ok() {
+        for f in &report.failures {
+            eprintln!("error: verification failed in '{}' [{}]: {}", f.vc.function, f.vc.kind, f.vc.description);
+        }
+        let _ = files;
+        return 1;
+    }
+    let out = out_dir.unwrap_or_else(|| PathBuf::from("fang_bindings"));
+    match fang::bindgen::generate_bindings(&checked, &entry, &lang, &out) {
+        Ok(paths) => {
+            println!("Generated {} verified binding(s) for '{}':", paths.len(), lang);
+            for p in paths {
+                println!("  - {}", p.display());
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            1
+        }
+    }
 }
 
 pub fn cmd_mcp() -> i32 {
