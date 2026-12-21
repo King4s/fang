@@ -1,0 +1,354 @@
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use crate::backend::{default_output_path, Backend, CodegenOptions, RustNativeBackend, TargetSpec};
+use crate::interp;
+use crate::json::{diags_to_json, parse_json, report_to_json, JsonValue};
+use crate::loader::load_program_from_file;
+use crate::prover::SolverMode;
+use crate::{check_source, typecheck, verify_program};
+
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Run Fang's built-in stdio JSON-RPC 2.0 MCP server (works with Claude, Gemini, Codex, Cursor, Windsurf, etc.).
+pub fn run_mcp_server() -> Result<(), String> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| format!("stdin read error: {}", e))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req = match parse_json(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err = jsonrpc_error(JsonValue::Null, -32700, &format!("parse error: {}", e));
+                writeln!(out, "{}", err.to_json()).map_err(|e| e.to_string())?;
+                out.flush().map_err(|e| e.to_string())?;
+                continue;
+            }
+        };
+
+        let id = req.get("id").cloned();
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let params = req.get("params");
+
+        // Notifications have no `id` and expect no response.
+        if id.is_none() || method.starts_with("notifications/") {
+            continue;
+        }
+        let id = id.unwrap();
+
+        let response = match method {
+            "initialize" => jsonrpc_ok(
+                id,
+                JsonValue::obj(vec![
+                    ("protocolVersion", JsonValue::Str(MCP_PROTOCOL_VERSION.into())),
+                    (
+                        "capabilities",
+                        JsonValue::obj(vec![("tools", JsonValue::obj(vec![]))]),
+                    ),
+                    (
+                        "serverInfo",
+                        JsonValue::obj(vec![
+                            ("name", JsonValue::Str("fang".into())),
+                            ("version", JsonValue::Str(env!("CARGO_PKG_VERSION").into())),
+                        ]),
+                    ),
+                ]),
+            ),
+            "ping" => jsonrpc_ok(id, JsonValue::obj(vec![])),
+            "tools/list" => jsonrpc_ok(id, tools_list()),
+            "tools/call" => handle_tool_call(id, params),
+            _ => jsonrpc_error(id, -32601, &format!("method not found: {}", method)),
+        };
+
+        writeln!(out, "{}", response.to_json()).map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn jsonrpc_ok(id: JsonValue, result: JsonValue) -> JsonValue {
+    JsonValue::obj(vec![
+        ("jsonrpc", JsonValue::Str("2.0".into())),
+        ("id", id),
+        ("result", result),
+    ])
+}
+
+fn jsonrpc_error(id: JsonValue, code: i64, message: &str) -> JsonValue {
+    JsonValue::obj(vec![
+        ("jsonrpc", JsonValue::Str("2.0".into())),
+        ("id", id),
+        (
+            "error",
+            JsonValue::obj(vec![
+                ("code", JsonValue::Int(code)),
+                ("message", JsonValue::Str(message.into())),
+            ]),
+        ),
+    ])
+}
+
+fn tool_result(text: String, is_error: bool) -> JsonValue {
+    JsonValue::obj(vec![
+        (
+            "content",
+            JsonValue::Array(vec![JsonValue::obj(vec![
+                ("type", JsonValue::Str("text".into())),
+                ("text", JsonValue::Str(text)),
+            ])]),
+        ),
+        ("isError", JsonValue::Bool(is_error)),
+    ])
+}
+
+fn tools_list() -> JsonValue {
+    let schema_check = JsonValue::obj(vec![
+        ("type", JsonValue::Str("object".into())),
+        (
+            "properties",
+            JsonValue::obj(vec![
+                ("source", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                ("file", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                ("solver", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+            ]),
+        ),
+    ]);
+    let schema_build = JsonValue::obj(vec![
+        ("type", JsonValue::Str("object".into())),
+        (
+            "properties",
+            JsonValue::obj(vec![
+                ("file", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                ("target", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                ("output", JsonValue::obj(vec![("type", JsonValue::Str("string".into()))])),
+                ("release", JsonValue::obj(vec![("type", JsonValue::Str("boolean".into()))])),
+            ]),
+        ),
+        ("required", JsonValue::Array(vec![JsonValue::Str("file".into())])),
+    ]);
+    JsonValue::obj(vec![(
+        "tools",
+        JsonValue::Array(vec![
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_check".into())),
+                ("description", JsonValue::Str("Formally verify Fang (.fg) code and return JSON proof results with counterexamples and fix_hint suggestions.".into())),
+                ("inputSchema", schema_check.clone()),
+            ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_test".into())),
+                ("description", JsonValue::Str("Formally verify Fang (.fg) code and run all #[test] functions.".into())),
+                ("inputSchema", schema_check.clone()),
+            ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_run".into())),
+                ("description", JsonValue::Str("Formally verify Fang (.fg) code and execute main() via the built-in interpreter.".into())),
+                ("inputSchema", schema_check),
+            ]),
+            JsonValue::obj(vec![
+                ("name", JsonValue::Str("fang_build".into())),
+                ("description", JsonValue::Str("Formally verify a Fang (.fg) file and compile it to native Windows .exe, Linux ELF, or WebAssembly .wasm.".into())),
+                ("inputSchema", schema_build),
+            ]),
+        ]),
+    )])
+}
+
+fn handle_tool_call(id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
+    let Some(params) = params else {
+        return jsonrpc_error(id, -32602, "missing params");
+    };
+    let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let args = params.get("arguments");
+    let solver = match args.and_then(|a| a.get("solver")).and_then(|v| v.as_str()) {
+        Some("z3") => SolverMode::Z3,
+        Some("auto") => SolverMode::Auto,
+        _ => SolverMode::Builtin,
+    };
+
+    let res = match name {
+        "fang_check" => call_check(args, solver),
+        "fang_test" => call_test(args, solver),
+        "fang_run" => call_run(args, solver),
+        "fang_build" => call_build(args, solver),
+        _ => return jsonrpc_error(id, -32602, &format!("unknown tool: {}", name)),
+    };
+    jsonrpc_ok(id, res)
+}
+
+fn load_from_args(
+    args: Option<&JsonValue>,
+) -> Result<(Vec<(String, String)>, crate::ast::CheckedProgram), JsonValue> {
+    if let Some(src) = args.and_then(|a| a.get("source")).and_then(|v| v.as_str()) {
+        let files = vec![("<source>".to_string(), src.to_string())];
+        match check_source(src) {
+            Ok(checked) => Ok((files, checked)),
+            Err(diags) => Err(tool_result(diags_to_json(&files, &diags).to_json(), true)),
+        }
+    } else if let Some(file) = args.and_then(|a| a.get("file")).and_then(|v| v.as_str()) {
+        let loaded = match load_program_from_file(Path::new(file)) {
+            Ok(l) => l,
+            Err(diags) => {
+                let files = vec![(file.to_string(), String::new())];
+                return Err(tool_result(diags_to_json(&files, &diags).to_json(), true));
+            }
+        };
+        match typecheck::typecheck(loaded.program) {
+            Ok(checked) => Ok((loaded.files, checked)),
+            Err(diags) => Err(tool_result(diags_to_json(&loaded.files, &diags).to_json(), true)),
+        }
+    } else {
+        Err(tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("provide either 'source' or 'file'".into())),
+            ])
+            .to_json(),
+            true,
+        ))
+    }
+}
+
+fn call_check(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
+    let (files, checked) = match load_from_args(args) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let report = verify_program(&checked, solver);
+    let ok = report.is_ok();
+    tool_result(report_to_json(&files, &report).to_json(), !ok)
+}
+
+fn call_test(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
+    let (files, checked) = match load_from_args(args) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let report = verify_program(&checked, solver);
+    if !report.is_ok() {
+        return tool_result(report_to_json(&files, &report).to_json(), true);
+    }
+    let test_results = interp::run_tests(&checked);
+    let all_ok = test_results.iter().all(|(_, r)| r.is_ok());
+    let tests_json: Vec<JsonValue> = test_results
+        .into_iter()
+        .map(|(n, r)| match r {
+            Ok(()) => JsonValue::obj(vec![
+                ("name", JsonValue::Str(n)),
+                ("status", JsonValue::Str("passed".into())),
+            ]),
+            Err(e) => JsonValue::obj(vec![
+                ("name", JsonValue::Str(n)),
+                ("status", JsonValue::Str("failed".into())),
+                ("error", JsonValue::Str(e)),
+            ]),
+        })
+        .collect();
+    let payload = JsonValue::obj(vec![
+        ("ok", JsonValue::Bool(all_ok)),
+        ("verification", report_to_json(&files, &report)),
+        ("tests", JsonValue::Array(tests_json)),
+    ]);
+    tool_result(payload.to_json(), !all_ok)
+}
+
+fn call_run(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
+    let (files, checked) = match load_from_args(args) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let report = verify_program(&checked, solver);
+    if !report.is_ok() {
+        return tool_result(report_to_json(&files, &report).to_json(), true);
+    }
+    match interp::run_main(&checked) {
+        Ok(lines) => {
+            let payload = JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                (
+                    "stdout",
+                    JsonValue::Array(lines.into_iter().map(JsonValue::Str).collect()),
+                ),
+            ]);
+            tool_result(payload.to_json(), false)
+        }
+        Err(e) => tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str(e)),
+            ])
+            .to_json(),
+            true,
+        ),
+    }
+}
+
+fn call_build(args: Option<&JsonValue>, solver: SolverMode) -> JsonValue {
+    let Some(file) = args.and_then(|a| a.get("file")).and_then(|v| v.as_str()) else {
+        return tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str("missing 'file'".into())),
+            ])
+            .to_json(),
+            true,
+        );
+    };
+    let (files, checked) = match load_from_args(args) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let report = verify_program(&checked, solver);
+    if !report.is_ok() {
+        return tool_result(report_to_json(&files, &report).to_json(), true);
+    }
+    let target = args
+        .and_then(|a| a.get("target"))
+        .and_then(|v| v.as_str())
+        .map(TargetSpec::from_str)
+        .unwrap_or(TargetSpec::Native);
+    let release = args
+        .and_then(|a| a.get("release"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let path = Path::new(file);
+    let out_path = args
+        .and_then(|a| a.get("output"))
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_output_path(path, &target));
+
+    let opts = CodegenOptions {
+        target,
+        release,
+        verified: true,
+        emit_rs: None,
+        output_path: out_path,
+    };
+    match RustNativeBackend.build(&checked, &opts) {
+        Ok(art) => tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                (
+                    "output",
+                    JsonValue::Str(art.output_path.display().to_string()),
+                ),
+            ])
+            .to_json(),
+            false,
+        ),
+        Err(e) => tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str(e)),
+            ])
+            .to_json(),
+            true,
+        ),
+    }
+}

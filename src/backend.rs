@@ -77,11 +77,15 @@ pub struct BuildArtifact {
     pub rust_path: Option<PathBuf>,
 }
 
-/// Extensible backend trait (implemented by `RustNativeBackend`; ready for Cranelift v0.2).
+/// Extensible backend trait (implemented by `RustNativeBackend`; ready for Cranelift).
 pub trait Backend {
     fn name(&self) -> &'static str;
     fn emit_source(&self, checked: &CheckedProgram, opts: &CodegenOptions) -> String;
-    fn build(&self, checked: &CheckedProgram, opts: &CodegenOptions) -> Result<BuildArtifact, String>;
+    fn build(
+        &self,
+        checked: &CheckedProgram,
+        opts: &CodegenOptions,
+    ) -> Result<BuildArtifact, String>;
 }
 
 pub struct RustNativeBackend;
@@ -99,76 +103,102 @@ impl Backend for RustNativeBackend {
             indent: 0,
             in_verified_fn: false,
             wasm_mode: opts.target.is_wasm(),
+            test_mode: false,
         };
         emitter.emit_program();
         emitter.out
     }
 
-    fn build(&self, checked: &CheckedProgram, opts: &CodegenOptions) -> Result<BuildArtifact, String> {
+    fn build(
+        &self,
+        checked: &CheckedProgram,
+        opts: &CodegenOptions,
+    ) -> Result<BuildArtifact, String> {
         let rust_code = self.emit_source(checked, opts);
-
-        if let Some(parent) = opts.output_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("failed to create output directory: {}", e))?;
-            }
-        }
-
-        let tmp_rs = opts.emit_rs.clone().unwrap_or_else(|| {
-            let mut p = std::env::temp_dir();
-            let pid = std::process::id();
-            let stem = opts
-                .output_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("fang_out");
-            p.push(format!("fang_{}_{}.rs", stem, pid));
-            p
-        });
-        if let Some(parent) = tmp_rs.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("failed to create temp directory: {}", e))?;
-            }
-        }
-        fs::write(&tmp_rs, &rust_code)
-            .map_err(|e| format!("failed to write generated Rust source: {}", e))?;
-
-        let mut cmd = Command::new("rustc");
-        cmd.arg("--edition=2021");
-        if opts.target.is_wasm() {
-            cmd.arg("--crate-type=cdylib");
-        } else {
-            cmd.arg("--crate-type=bin");
-        }
-        if opts.release {
-            cmd.arg("-C").arg("opt-level=3");
-        }
-        if let Some(triple) = opts.target.triple() {
-            cmd.arg("--target").arg(triple);
-        }
-        cmd.arg("-o").arg(&opts.output_path).arg(&tmp_rs);
-
-        let output = cmd
-            .output()
-            .map_err(|e| format!("failed to invoke rustc: {}", e))?;
-
-        let kept_rs = opts.emit_rs.clone();
-        if kept_rs.is_none() {
-            let _ = fs::remove_file(&tmp_rs);
-        }
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("rustc failed ({}):\n{}", output.status, stderr));
-        }
-
-        Ok(BuildArtifact {
-            output_path: opts.output_path.clone(),
-            generated_rust: rust_code,
-            rust_path: kept_rs,
-        })
+        compile_rust_source(&rust_code, opts)
     }
+}
+
+/// Build a native test runner binary that runs every `#[test]` function.
+pub fn build_test_runner(
+    checked: &CheckedProgram,
+    opts: &CodegenOptions,
+) -> Result<BuildArtifact, String> {
+    let mut emitter = RustEmitter {
+        checked,
+        opts,
+        out: String::new(),
+        indent: 0,
+        in_verified_fn: false,
+        wasm_mode: false,
+        test_mode: true,
+    };
+    emitter.emit_program();
+    compile_rust_source(&emitter.out, opts)
+}
+
+fn compile_rust_source(rust_code: &str, opts: &CodegenOptions) -> Result<BuildArtifact, String> {
+    if let Some(parent) = opts.output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create output directory: {}", e))?;
+        }
+    }
+
+    let tmp_rs = opts.emit_rs.clone().unwrap_or_else(|| {
+        let mut p = std::env::temp_dir();
+        let pid = std::process::id();
+        let stem = opts
+            .output_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fang_out");
+        p.push(format!("fang_{}_{}.rs", stem, pid));
+        p
+    });
+    if let Some(parent) = tmp_rs.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create temp directory: {}", e))?;
+        }
+    }
+    fs::write(&tmp_rs, rust_code)
+        .map_err(|e| format!("failed to write generated Rust source: {}", e))?;
+
+    let mut cmd = Command::new("rustc");
+    cmd.arg("--edition=2021");
+    if opts.target.is_wasm() {
+        cmd.arg("--crate-type=cdylib");
+    } else {
+        cmd.arg("--crate-type=bin");
+    }
+    if opts.release {
+        cmd.arg("-C").arg("opt-level=3");
+    }
+    if let Some(triple) = opts.target.triple() {
+        cmd.arg("--target").arg(triple);
+    }
+    cmd.arg("-o").arg(&opts.output_path).arg(&tmp_rs);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to invoke rustc: {}", e))?;
+
+    let kept_rs = opts.emit_rs.clone();
+    if kept_rs.is_none() {
+        let _ = fs::remove_file(&tmp_rs);
+    }
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("rustc failed ({}):\n{}", output.status, stderr));
+    }
+
+    Ok(BuildArtifact {
+        output_path: opts.output_path.clone(),
+        generated_rust: rust_code.to_string(),
+        rust_path: kept_rs,
+    })
 }
 
 pub fn detect_installed_targets() -> Vec<String> {
@@ -205,6 +235,7 @@ struct RustEmitter<'a> {
     indent: usize,
     in_verified_fn: bool,
     wasm_mode: bool,
+    test_mode: bool,
 }
 
 impl<'a> RustEmitter<'a> {
@@ -230,10 +261,28 @@ impl<'a> RustEmitter<'a> {
         }
 
         for f in &self.checked.program.functions {
-            if self.wasm_mode && f.name == "main" {
+            if (self.wasm_mode || self.test_mode) && f.name == "main" {
                 continue;
             }
             self.emit_fn(f);
+        }
+
+        if self.test_mode {
+            self.line("fn main() {");
+            self.indent += 1;
+            let tests: Vec<&Function> = self
+                .checked
+                .program
+                .functions
+                .iter()
+                .filter(|f| f.attrs.test)
+                .collect();
+            for t in tests {
+                self.line(&format!("{}();", t.name));
+                self.line(&format!("println!(\"TEST_PASS:{}\");", t.name));
+            }
+            self.indent -= 1;
+            self.line("}");
         }
     }
 
@@ -271,7 +320,12 @@ impl<'a> RustEmitter<'a> {
             format!(" -> {}", rust_type(&f.ret_type))
         };
         let header = if ffi_export {
-            format!("pub extern \"C\" fn {}({}){} {{", f.name, params.join(", "), ret)
+            format!(
+                "pub extern \"C\" fn {}({}){} {{",
+                f.name,
+                params.join(", "),
+                ret
+            )
         } else {
             let vis = if f.is_pub { "pub " } else { "" };
             format!("{}fn {}({}){} {{", vis, f.name, params.join(", "), ret)
@@ -279,12 +333,14 @@ impl<'a> RustEmitter<'a> {
         self.line(&header);
         self.indent += 1;
 
-        // In --unproved mode, emit runtime precondition assertions
         if !self.in_verified_fn {
             for req in &f.requires {
                 if !expr_uses_spec(req, self.checked) {
                     let s = self.fmt_expr(req);
-                    self.line(&format!("assert!({}, \"Fang requires failed in {}\");", s, f.name));
+                    self.line(&format!(
+                        "assert!({}, \"Fang requires failed in {}\");",
+                        s, f.name
+                    ));
                 }
             }
         }
@@ -306,7 +362,13 @@ impl<'a> RustEmitter<'a> {
 
     fn emit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { name, mutable, ty, value, .. } => {
+            Stmt::Let {
+                name,
+                mutable,
+                ty,
+                value,
+                ..
+            } => {
                 let m = if *mutable { "mut " } else { "" };
                 let t = ty
                     .as_ref()
@@ -318,6 +380,23 @@ impl<'a> RustEmitter<'a> {
             Stmt::Assign { name, value, .. } => {
                 let v = self.fmt_expr(value);
                 self.line(&format!("{} = {};", name, v));
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
+                value,
+                ..
+            } => {
+                let i = self.fmt_expr(index);
+                let v = self.fmt_expr(value);
+                if self.in_verified_fn {
+                    self.line(&format!(
+                        "unsafe {{ *({}).get_unchecked_mut({}) = {}; }}",
+                        target, i, v
+                    ));
+                } else {
+                    self.line(&format!("({})[{}] = {};", target, i, v));
+                }
             }
             Stmt::While { cond, body, .. } => {
                 let c = self.fmt_expr(cond);
@@ -342,16 +421,13 @@ impl<'a> RustEmitter<'a> {
                 None => self.line("return;"),
             },
             Stmt::Print { expr, newline, .. } => {
+                let s = self.fmt_expr(expr);
                 if self.wasm_mode {
-                    let s = self.fmt_expr(expr);
                     self.line(&format!("let _ = {};", s));
+                } else if *newline {
+                    self.line(&format!("println!(\"{{}}\", {});", s));
                 } else {
-                    let s = self.fmt_expr(expr);
-                    if *newline {
-                        self.line(&format!("println!(\"{{}}\", {});", s));
-                    } else {
-                        self.line(&format!("print!(\"{{}}\", {});", s));
-                    }
+                    self.line(&format!("print!(\"{{}}\", {});", s));
                 }
             }
             Stmt::Expr(expr) => {
@@ -372,6 +448,7 @@ impl<'a> RustEmitter<'a> {
                 }
             }
             ExprKind::BoolLit(b) => b.to_string(),
+            ExprKind::StrLit(s) => format!("\"{}\"", escape_rust_str(s)),
             ExprKind::Var(name) => name.clone(),
             ExprKind::Result => "result".into(),
             ExprKind::Unary(op, inner) => match op {
@@ -381,7 +458,10 @@ impl<'a> RustEmitter<'a> {
             ExprKind::Binary(op, lhs, rhs) => {
                 let l = self.fmt_expr(lhs);
                 let r = self.fmt_expr(rhs);
-                if self.in_verified_fn && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && ty.is_int() {
+                if self.in_verified_fn
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    && ty.is_int()
+                {
                     let method = match op {
                         BinOp::Add => "unchecked_add",
                         BinOp::Sub => "unchecked_sub",
@@ -389,6 +469,13 @@ impl<'a> RustEmitter<'a> {
                         _ => unreachable!(),
                     };
                     format!("unsafe {{ ({}).{}({}) }}", l, method, r)
+                } else if self.in_verified_fn && matches!(op, BinOp::Shl | BinOp::Shr) {
+                    let method = if *op == BinOp::Shl {
+                        "wrapping_shl"
+                    } else {
+                        "wrapping_shr"
+                    };
+                    format!("(({}).{}(({}) as u32))", l, method, r)
                 } else {
                     let sym = match op {
                         BinOp::Add => "+",
@@ -396,6 +483,11 @@ impl<'a> RustEmitter<'a> {
                         BinOp::Mul => "*",
                         BinOp::Div => "/",
                         BinOp::Mod => "%",
+                        BinOp::BitAnd => "&",
+                        BinOp::BitOr => "|",
+                        BinOp::BitXor => "^",
+                        BinOp::Shl => "<<",
+                        BinOp::Shr => ">>",
                         BinOp::Eq => "==",
                         BinOp::Ne => "!=",
                         BinOp::Lt => "<",
@@ -411,7 +503,11 @@ impl<'a> RustEmitter<'a> {
                     format!("(({}) {} ({}))", l, sym, r)
                 }
             }
-            ExprKind::If { cond, then_branch, else_branch } => {
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
                 let c = self.fmt_expr(cond);
                 let th = self.fmt_block_inline(then_branch);
                 if let Some(eb) = else_branch {
@@ -427,13 +523,18 @@ impl<'a> RustEmitter<'a> {
                 for (i, a) in args.iter().enumerate() {
                     let s = self.fmt_expr(a);
                     let arg_ty = self.checked.expr_type(a);
-                    let needs_slice_ref = fn_def
-                        .and_then(|f| f.params.get(i))
-                        .is_some_and(|p| matches!(p.ty, Type::Slice(_)) && matches!(arg_ty, Type::Array(_, _)));
-                    if needs_slice_ref {
-                        formatted.push(format!("&{}", s));
-                    } else {
-                        formatted.push(s);
+                    let param_ty = fn_def.and_then(|f| f.params.get(i)).map(|p| &p.ty);
+                    match (param_ty, arg_ty) {
+                        (Some(Type::MutSlice(_)), Type::Array(_, _)) => {
+                            formatted.push(format!("&mut {}", s));
+                        }
+                        (Some(Type::Slice(_)), Type::Array(_, _)) => {
+                            formatted.push(format!("&{}", s));
+                        }
+                        (Some(Type::Slice(_)), Type::MutSlice(_)) => {
+                            formatted.push(format!("&*{}", s));
+                        }
+                        _ => formatted.push(s),
                     }
                 }
                 format!("{}({})", callee, formatted.join(", "))
@@ -472,20 +573,44 @@ impl<'a> RustEmitter<'a> {
         let mut parts = Vec::new();
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let { name, mutable, ty, value, .. } => {
+                Stmt::Let {
+                    name,
+                    mutable,
+                    ty,
+                    value,
+                    ..
+                } => {
                     let m = if *mutable { "mut " } else { "" };
-                    let t = ty.as_ref().map(|t| format!(": {}", rust_type(t))).unwrap_or_default();
+                    let t = ty
+                        .as_ref()
+                        .map(|t| format!(": {}", rust_type(t)))
+                        .unwrap_or_default();
                     parts.push(format!("let {}{}{} = {};", m, name, t, self.fmt_expr(value)));
                 }
                 Stmt::Assign { name, value, .. } => {
                     parts.push(format!("{} = {};", name, self.fmt_expr(value)));
                 }
-                Stmt::Return { value, .. } => {
-                    match value {
-                        Some(e) => parts.push(format!("return {};", self.fmt_expr(e))),
-                        None => parts.push("return;".into()),
+                Stmt::IndexAssign {
+                    target,
+                    index,
+                    value,
+                    ..
+                } => {
+                    let i = self.fmt_expr(index);
+                    let v = self.fmt_expr(value);
+                    if self.in_verified_fn {
+                        parts.push(format!(
+                            "unsafe {{ *({}).get_unchecked_mut({}) = {}; }}",
+                            target, i, v
+                        ));
+                    } else {
+                        parts.push(format!("({})[{}] = {};", target, i, v));
                     }
                 }
+                Stmt::Return { value, .. } => match value {
+                    Some(e) => parts.push(format!("return {};", self.fmt_expr(e))),
+                    None => parts.push("return;".into()),
+                },
                 Stmt::Print { expr, newline, .. } => {
                     let s = self.fmt_expr(expr);
                     if self.wasm_mode {
@@ -512,6 +637,21 @@ impl<'a> RustEmitter<'a> {
     }
 }
 
+fn escape_rust_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn rust_type(ty: &Type) -> String {
     match ty {
         Type::I64 => "i64".into(),
@@ -521,8 +661,10 @@ fn rust_type(ty: &Type) -> String {
         Type::U8 => "u8".into(),
         Type::Usize => "usize".into(),
         Type::Bool => "bool".into(),
+        Type::Str => "&str".into(),
         Type::Unit => "()".into(),
         Type::Slice(t) => format!("&[{}]", rust_type(t)),
+        Type::MutSlice(t) => format!("&mut [{}]", rust_type(t)),
         Type::Array(t, n) => format!("[{}; {}]", rust_type(t), n),
         Type::Struct(name) => name.clone(),
     }
@@ -543,9 +685,16 @@ fn expr_uses_spec(expr: &Expr, checked: &CheckedProgram) -> bool {
         ExprKind::FieldAccess { base, .. } => expr_uses_spec(base, checked),
         ExprKind::ArrayLit(es) => es.iter().any(|e| expr_uses_spec(e, checked)),
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_spec(e, checked)),
-        ExprKind::If { cond, then_branch, else_branch } => {
+        ExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
             expr_uses_spec(cond, checked)
-                || then_branch.tail.as_ref().is_some_and(|t| expr_uses_spec(t, checked))
+                || then_branch
+                    .tail
+                    .as_ref()
+                    .is_some_and(|t| expr_uses_spec(t, checked))
                 || else_branch
                     .as_ref()
                     .and_then(|b| b.tail.as_ref())

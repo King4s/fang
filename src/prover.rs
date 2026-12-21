@@ -107,7 +107,18 @@ impl LiftCtx {
             Term::Sub(a, b) => Term::sub(self.lift_term(a), self.lift_term(b)),
             Term::Mul(a, b) => Term::mul(self.lift_term(a), self.lift_term(b)),
             Term::Neg(a) => Term::neg(self.lift_term(a)),
-            Term::Len(a) => Term::Len(Box::new(self.lift_term(a))),
+            Term::Len(a) => {
+                if let Term::Ite(c, th, el) = a.as_ref() {
+                    let lifted_ite = Term::Ite(
+                        c.clone(),
+                        Box::new(Term::Len(th.clone())),
+                        Box::new(Term::Len(el.clone())),
+                    );
+                    self.lift_term(&lifted_ite)
+                } else {
+                    Term::Len(Box::new(self.lift_term(a)))
+                }
+            }
             Term::Field(a, fld) => Term::Field(Box::new(self.lift_term(a)), fld.clone()),
             Term::Select(a, i) => {
                 Term::Select(Box::new(self.lift_term(a)), Box::new(self.lift_term(i)))

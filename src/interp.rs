@@ -6,6 +6,7 @@ use crate::ast::{BinOp, Block, CheckedProgram, Expr, ExprKind, Stmt, Type, UnOp}
 pub enum Value {
     Int(i128),
     Bool(bool),
+    Str(String),
     Unit,
     Array(Vec<Value>),
     Struct(HashMap<String, Value>),
@@ -28,6 +29,7 @@ impl Value {
         match self {
             Value::Int(n) => n.to_string(),
             Value::Bool(b) => b.to_string(),
+            Value::Str(s) => s.clone(),
             Value::Unit => "()".into(),
             Value::Array(elems) => {
                 let s: Vec<String> = elems.iter().map(|e| e.display()).collect();
@@ -47,12 +49,37 @@ pub fn run_main(checked: &CheckedProgram) -> Result<Vec<String>, String> {
         max_steps: 2_000_000,
     };
     let mut env = HashMap::new();
-    let _ = interp.call_fn("main", &[], &mut env)?;
+    let _ = interp.call_fn("main", &mut Vec::new(), &[], &mut env)?;
     if !interp.line_buf.is_empty() {
         let rest = std::mem::take(&mut interp.line_buf);
         interp.output.push(rest);
     }
     Ok(interp.output)
+}
+
+/// Run every `#[test]` function via the interpreter and return `(name, result)`.
+pub fn run_tests(checked: &CheckedProgram) -> Vec<(String, Result<(), String>)> {
+    let mut results = Vec::new();
+    let names: Vec<String> = checked
+        .program
+        .functions
+        .iter()
+        .filter(|f| f.attrs.test)
+        .map(|f| f.name.clone())
+        .collect();
+    for name in names {
+        let mut interp = Interp {
+            checked,
+            output: Vec::new(),
+            line_buf: String::new(),
+            steps: 0,
+            max_steps: 2_000_000,
+        };
+        let mut env = HashMap::new();
+        let res = interp.call_fn(&name, &mut Vec::new(), &[], &mut env).map(|_| ());
+        results.push((name, res));
+    }
+    results
 }
 
 struct Interp<'a> {
@@ -77,7 +104,13 @@ impl<'a> Interp<'a> {
         Ok(())
     }
 
-    fn call_fn(&mut self, name: &str, args: &[Value], _caller_env: &mut HashMap<String, Value>) -> Result<Value, String> {
+    fn call_fn(
+        &mut self,
+        name: &str,
+        args: &mut [Value],
+        arg_exprs: &[Expr],
+        caller_env: &mut HashMap<String, Value>,
+    ) -> Result<Value, String> {
         let f = self
             .checked
             .fn_map
@@ -88,9 +121,20 @@ impl<'a> Interp<'a> {
         for (p, v) in f.params.iter().zip(args.iter()) {
             env.insert(p.name.clone(), v.clone());
         }
-        match self.eval_block(&f.body, &mut env)? {
-            Flow::Next(v) | Flow::Return(v) => Ok(v),
+        let ret = match self.eval_block(&f.body, &mut env)? {
+            Flow::Next(v) | Flow::Return(v) => v,
+        };
+        // Copy back mutated &mut slice arguments into caller environment
+        for (p, aexpr) in f.params.iter().zip(arg_exprs.iter()) {
+            if matches!(p.ty, Type::MutSlice(_)) {
+                if let ExprKind::Var(caller_var) = &aexpr.kind {
+                    if let Some(updated) = env.get(&p.name) {
+                        caller_env.insert(caller_var.clone(), updated.clone());
+                    }
+                }
+            }
         }
+        Ok(ret)
     }
 
     fn eval_block(&mut self, block: &Block, env: &mut HashMap<String, Value>) -> Result<Flow, String> {
@@ -104,6 +148,31 @@ impl<'a> Interp<'a> {
                 Stmt::Assign { name, value, .. } => {
                     let v = self.eval_expr(value, env)?;
                     env.insert(name.clone(), v);
+                }
+                Stmt::IndexAssign {
+                    target,
+                    index,
+                    value,
+                    ..
+                } => {
+                    let idx = self.eval_expr(index, env)?.as_int()?;
+                    let val = self.eval_expr(value, env)?;
+                    let arr = env
+                        .get_mut(target)
+                        .ok_or_else(|| format!("unbound variable '{}'", target))?;
+                    match arr {
+                        Value::Array(elems) => {
+                            if idx < 0 || (idx as usize) >= elems.len() {
+                                return Err(format!(
+                                    "index {} out of bounds (len {})",
+                                    idx,
+                                    elems.len()
+                                ));
+                            }
+                            elems[idx as usize] = val;
+                        }
+                        other => return Err(format!("cannot index-assign {:?}", other)),
+                    }
                 }
                 Stmt::While { cond, body, .. } => {
                     while self.eval_expr(cond, env)?.as_bool()? {
@@ -152,6 +221,7 @@ impl<'a> Interp<'a> {
         match &expr.kind {
             ExprKind::IntLit(n) => Ok(Value::Int(*n)),
             ExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
+            ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
             ExprKind::Var(name) => env
                 .get(name)
                 .cloned()
@@ -198,16 +268,41 @@ impl<'a> Interp<'a> {
                     }
                     BinOp::Div => {
                         let d = rv.as_int()?;
-                        if d == 0 { return Err("division by zero".into()); }
+                        if d == 0 {
+                            return Err("division by zero".into());
+                        }
                         let r = lv.as_int()?.checked_div(d).ok_or("division overflow")?;
                         check_bounds(r, ty)?;
                         Ok(Value::Int(r))
                     }
                     BinOp::Mod => {
                         let d = rv.as_int()?;
-                        if d == 0 { return Err("modulo by zero".into()); }
+                        if d == 0 {
+                            return Err("modulo by zero".into());
+                        }
                         let r = lv.as_int()?.checked_rem(d).ok_or("modulo overflow")?;
                         check_bounds(r, ty)?;
+                        Ok(Value::Int(r))
+                    }
+                    BinOp::BitAnd => Ok(Value::Int(mask_bits(lv.as_int()? & rv.as_int()?, ty))),
+                    BinOp::BitOr => Ok(Value::Int(mask_bits(lv.as_int()? | rv.as_int()?, ty))),
+                    BinOp::BitXor => Ok(Value::Int(mask_bits(lv.as_int()? ^ rv.as_int()?, ty))),
+                    BinOp::Shl => {
+                        let sh = rv.as_int()?;
+                        let w = ty.bit_width().unwrap_or(64);
+                        if sh < 0 || sh >= w {
+                            return Err(format!("shift amount {} out of bounds [0, {})", sh, w));
+                        }
+                        let r = apply_shl(lv.as_int()?, sh as u32, ty);
+                        Ok(Value::Int(r))
+                    }
+                    BinOp::Shr => {
+                        let sh = rv.as_int()?;
+                        let w = ty.bit_width().unwrap_or(64);
+                        if sh < 0 || sh >= w {
+                            return Err(format!("shift amount {} out of bounds [0, {})", sh, w));
+                        }
+                        let r = apply_shr(lv.as_int()?, sh as u32, ty);
                         Ok(Value::Int(r))
                     }
                     BinOp::Eq => Ok(Value::Bool(lv == rv)),
@@ -216,12 +311,14 @@ impl<'a> Interp<'a> {
                     BinOp::Le => Ok(Value::Bool(lv.as_int()? <= rv.as_int()?)),
                     BinOp::Gt => Ok(Value::Bool(lv.as_int()? > rv.as_int()?)),
                     BinOp::Ge => Ok(Value::Bool(lv.as_int()? >= rv.as_int()?)),
-                    BinOp::And => Ok(Value::Bool(rv.as_bool()?)),
-                    BinOp::Or => Ok(Value::Bool(rv.as_bool()?)),
-                    BinOp::Implies => Ok(Value::Bool(rv.as_bool()?)),
+                    BinOp::And | BinOp::Or | BinOp::Implies => Ok(Value::Bool(rv.as_bool()?)),
                 }
             }
-            ExprKind::If { cond, then_branch, else_branch } => {
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
                 if self.eval_expr(cond, env)?.as_bool()? {
                     match self.eval_block(then_branch, env)? {
                         Flow::Next(v) | Flow::Return(v) => Ok(v),
@@ -239,7 +336,7 @@ impl<'a> Interp<'a> {
                 for a in args {
                     vals.push(self.eval_expr(a, env)?);
                 }
-                self.call_fn(callee, &vals, env)
+                self.call_fn(callee, &mut vals, args, env)
             }
             ExprKind::Index { base, index } => {
                 let bv = self.eval_expr(base, env)?;
@@ -285,6 +382,39 @@ impl<'a> Interp<'a> {
                 Ok(Value::Int(n))
             }
         }
+    }
+}
+
+fn mask_bits(v: i128, ty: &Type) -> i128 {
+    match ty {
+        Type::U8 => (v as u8) as i128,
+        Type::U32 => (v as u32) as i128,
+        Type::I32 => (v as i32) as i128,
+        Type::U64 | Type::Usize => (v as u64) as i128,
+        Type::I64 => (v as i64) as i128,
+        _ => v,
+    }
+}
+
+fn apply_shl(v: i128, sh: u32, ty: &Type) -> i128 {
+    match ty {
+        Type::U8 => (v as u8).wrapping_shl(sh) as i128,
+        Type::U32 => (v as u32).wrapping_shl(sh) as i128,
+        Type::I32 => (v as i32).wrapping_shl(sh) as i128,
+        Type::U64 | Type::Usize => (v as u64).wrapping_shl(sh) as i128,
+        Type::I64 => (v as i64).wrapping_shl(sh) as i128,
+        _ => v.wrapping_shl(sh),
+    }
+}
+
+fn apply_shr(v: i128, sh: u32, ty: &Type) -> i128 {
+    match ty {
+        Type::U8 => (v as u8).wrapping_shr(sh) as i128,
+        Type::U32 => (v as u32).wrapping_shr(sh) as i128,
+        Type::I32 => (v as i32).wrapping_shr(sh) as i128,
+        Type::U64 | Type::Usize => (v as u64).wrapping_shr(sh) as i128,
+        Type::I64 => (v as i64).wrapping_shr(sh) as i128,
+        _ => v.wrapping_shr(sh),
     }
 }
 

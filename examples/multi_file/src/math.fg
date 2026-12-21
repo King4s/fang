@@ -1,0 +1,16 @@
+// Shared verified math helpers imported by src/main.fg
+#[total]
+pub fn safe_add(a: i64, b: i64) -> i64
+    requires { a >= 0 && b >= 0 && a <= 1000000 && b <= 1000000 }
+    ensures { result == a + b }
+{
+    a + b
+}
+
+#[total]
+pub fn safe_sub(a: i64, b: i64) -> i64
+    requires { a >= b && a >= 0 && b >= 0 && a <= 1000000 }
+    ensures { result == a - b }
+{
+    a - b
+}

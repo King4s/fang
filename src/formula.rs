@@ -127,6 +127,7 @@ pub enum VcKind {
     Postcondition,
     Overflow,
     DivByZero,
+    ShiftBounds,
     BoundsCheck,
     Assertion,
     LoopInvariantInit,
@@ -142,6 +143,7 @@ impl fmt::Display for VcKind {
             VcKind::Postcondition => "postcondition",
             VcKind::Overflow => "overflow-free",
             VcKind::DivByZero => "div-by-zero",
+            VcKind::ShiftBounds => "shift-bounds",
             VcKind::BoundsCheck => "bounds-check",
             VcKind::Assertion => "assertion",
             VcKind::LoopInvariantInit => "invariant-init",
@@ -218,6 +220,9 @@ pub fn collect_modified_vars(block: &Block, out: &mut BTreeSet<String>) {
         match stmt {
             Stmt::Assign { name, .. } => {
                 out.insert(name.clone());
+            }
+            Stmt::IndexAssign { target, .. } => {
+                out.insert(target.clone());
             }
             Stmt::While { body, .. } => {
                 collect_modified_vars(body, out);

@@ -2,14 +2,21 @@ pub mod ast;
 pub mod backend;
 pub mod formula;
 pub mod interp;
+pub mod json;
 pub mod lexer;
 pub mod linear;
+pub mod loader;
+pub mod mcp;
 pub mod parser;
+mod parser_expr;
 pub mod prover;
 pub mod smtlib;
 pub mod typecheck;
+mod typecheck_expr;
 pub mod vcgen;
+mod vcgen_expr;
 
+use std::path::Path;
 use std::time::Instant;
 
 use ast::{CheckedProgram, Diagnostic};
@@ -62,6 +69,17 @@ impl VerificationReport {
 pub fn check_source(source: &str) -> Result<CheckedProgram, Vec<Diagnostic>> {
     let program = parser::parse_source(source).map_err(|d| vec![d])?;
     typecheck::typecheck(program)
+}
+
+pub fn check_file(
+    entry: &Path,
+) -> Result<(Vec<(String, String)>, CheckedProgram), (Vec<(String, String)>, Vec<Diagnostic>)> {
+    let loaded = loader::load_program_from_file(entry)
+        .map_err(|diags| (vec![(entry.display().to_string(), String::new())], diags))?;
+    match typecheck::typecheck(loaded.program) {
+        Ok(checked) => Ok((loaded.files, checked)),
+        Err(diags) => Err((loaded.files, diags)),
+    }
 }
 
 pub fn verify_program(checked: &CheckedProgram, mode: SolverMode) -> VerificationReport {

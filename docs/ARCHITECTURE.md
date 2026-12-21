@@ -1,52 +1,32 @@
-# Fang Architecture
+# Fang v0.2 Architecture
 
 ## Pipeline
 
 ```text
-.fg source
-  -> lexer.rs      (tokens + line/col spans)
-  -> parser.rs     (AST with unique Expr IDs)
-  -> typecheck.rs  (CheckedProgram + expr_types + totality & axiom checks)
-  -> vcgen.rs      (SSA symbolic execution -> VerificationCondition[])
-  -> prover.rs     (Built-in LIA/Bool solver; optional Z3 via smtlib.rs)
-  -> backend.rs    (Backend trait -> RustNativeBackend -> native .exe / .wasm)
-     or interp.rs  (fast direct AST interpreter)
+.fg files + fang.toml
+  -> loader.rs       (multi-file import graph + file_id spans)
+  -> lexer.rs        (tokens: contracts, strings, bitwise, shifts, imports)
+  -> parser.rs + parser_expr.rs
+  -> typecheck.rs + typecheck_expr.rs (&mut [T], &str, bitwise, #[test], totality)
+  -> formula.rs + vcgen.rs + vcgen_expr.rs (SSA symbolic execution -> VCs)
+  -> linear.rs + prover.rs (pure-Rust LIA/Bool SMT solver; optional Z3 via smtlib.rs)
+  -> json.rs         (structured JSON reports, counterexamples, actionable fix_hint)
+  -> mcp.rs          (stdio JSON-RPC 2.0 MCP server for any AI client)
+  -> backend.rs      (Backend trait -> RustNativeBackend: Windows/Linux/macOS/WASM/tests)
+     or interp.rs    (fast direct AST interpreter + #[test] runner)
 ```
 
-## Module Responsibilities
+## Module Size Policy
 
-- `src/ast.rs`: `Span`, `Diagnostic` (with caret rendering), `Type` (exact 64-bit integer bounds), AST nodes, and `CheckedProgram`.
-- `src/lexer.rs`: Tokenizes keywords, contracts (`requires`, `ensures`, `invariant`, `decreases`), `==>`, hex/decimal literals with `_`, and comments.
-- `src/parser.rs`: Recursive-descent + precedence-climbing parser with `allow_struct_lit` disambiguation (matching `rustc`).
-- `src/typecheck.rs`:
-  - Checks structs, pure `spec fn`, and runtime `fn` definitions.
-  - Enforces `result` only in `ensures`, boolean contracts, and integer `decreases`.
-  - Enforces `#[total]` loops have `decreases` and rejects direct unverified recursion.
-  - Prevents verified functions from calling `#[unproved]` functions and records `#[trusted]` axiom dependencies.
-- `src/formula.rs`: Symbolic `Term`, `Formula`, `VcKind`, `VerificationCondition`, and state-merging helpers (`SymVal`, `merge_sym_val`, `collect_modified_vars`).
-- `src/vcgen.rs`:
-  - Tracks symbolic environment, path conditions, and type bounds.
-  - Inlines `spec fn` definitions cleanly (up to depth 8 before falling back to uninterpreted `Term::App`).
-  - Emits VCs for overflow, division/modulo safety, slice/array bounds, preconditions, postconditions, assertions, loop invariant init/preservation, and termination measure non-negativity/decrease.
-  - Uses `Term::Ite` to merge modified variables across `if`/`else` branches and havocs modified variables at `while` loop boundaries.
-- `src/linear.rs`: Pure-Rust linear integer arithmetic solver (`LinearIneq`, `LinExpr`, GCD normalization, interval propagation, Fourier-Motzkin variable elimination, and witness extraction).
-- `src/prover.rs`:
-  - Refutes `premises ∧ ¬goal`.
-  - Lifts `Ite` terms and axiomatizes truncating integer `Div`/`Mod` exactly for positive constant divisors (`a == k*q + r` with sign-appropriate remainder bounds).
-  - Runs NNF conversion, constant folding, and DPLL branch splitting (including `a != b` into `a < b || a > b`), delegating conjunctions to `linear.rs`.
-  - Guards every arithmetic step with `checked_mul`/`checked_add`/`checked_sub`; overflow or non-linear/uninterpreted terms safely return `Unknown` rather than unsoundly claiming `Proved` or `Refuted`.
-- `src/smtlib.rs`: Emits valid SMT-LIB2 `QF_NIA` scripts and optionally invokes `z3 -in`.
-- `src/backend.rs`: Defines the `Backend` trait and implements `RustNativeBackend`:
-  - Verified builds emit `unchecked_add`/`unchecked_sub`/`unchecked_mul` and `get_unchecked`, erasing `spec fn` and `assert`.
-  - `--unproved` builds retain standard checked Rust operations and emit runtime `assert!` for preconditions/assertions.
-  - `wasm32-unknown-unknown` builds export `pub extern "C" fn` functions as a `cdylib`.
-- `src/interp.rs`: Checked direct interpreter for fast testing (`fang run --interp`).
+Every source file under `src/` is kept strictly `<= 750` lines with zero external crate dependencies.
 
-## Future Backend: Cranelift (v0.2)
+## Multi-Agent Design
 
-The `Backend` trait isolates codegen behind:
-- `fn name(&self) -> &'static str`
-- `fn emit_source(&self, checked: &CheckedProgram, opts: &CodegenOptions) -> String`
-- `fn build(&self, checked: &CheckedProgram, opts: &CodegenOptions) -> Result<BuildArtifact, String>`
+- **`fang check --format json`** emits machine-readable `ok`, `functions`, `failures`, `counterexample`, and `fix_hint` fields so any LLM loop can self-repair failing proofs without scraping terminal text.
+- **`fang mcp`** exposes `fang_check`, `fang_test`, `fang_run`, and `fang_build` over standard MCP stdio JSON-RPC 2.0.
+- **Universal docs**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, and `skills/fang/SKILL.md`.
 
-A v0.2 `CraneliftBackend` can lower `CheckedProgram` directly to native machine code (Windows PE/COFF, Linux ELF, macOS Mach-O) without invoking `rustc`, while preserving the exact same verification front-end and proof obligations.
+## Future Roadmap
+
+- **v0.3**: Direct Cranelift native codegen backend (removing the `rustc` dependency for native builds).
+- **v0.4**: Verified mini-stdlib (`Vec`, `Option`, checked parsing, sorting/searching).

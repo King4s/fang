@@ -1,0 +1,43 @@
+// Verified bitwise checksum & shift-safe packing.
+// Fang proves shift counts stay inside each integer type's bit width!
+#[total]
+pub fn pack_u16_in_u32(hi: u8, lo: u8) -> u32 {
+    let h: u32 = hi as u32;
+    let l: u32 = lo as u32;
+    (h << 8) | l
+}
+
+#[total]
+pub fn mix_byte(acc: u32, b: u8) -> u32 {
+    let rot = (acc << 5) | (acc >> 27);
+    rot ^ (b as u32)
+}
+
+#[total]
+pub fn checksum(bytes: &[u8]) -> u32 {
+    let mut acc: u32 = 0;
+    let mut i: usize = 0;
+    while i < bytes.len()
+        invariant { i <= bytes.len() }
+        decreases { bytes.len() - i }
+    {
+        acc = mix_byte(acc, bytes[i]);
+        i = i + 1;
+    }
+    acc & 0xffff
+}
+
+#[test]
+fn test_checksum() {
+    let msg: [u8; 4] = [70, 65, 78, 71];
+    let _c = checksum(msg);
+    let _p = pack_u16_in_u32(0x12, 0x34);
+}
+
+fn main() {
+    let msg: [u8; 4] = [70, 65, 78, 71];
+    println("Packed 0x1234:");
+    println(pack_u16_in_u32(0x12, 0x34));
+    println("Checksum:");
+    println(checksum(msg));
+}

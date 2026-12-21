@@ -1,38 +1,61 @@
 ---
 name: fang
-description: Write, verify, debug, and compile Fang (.fg) programs with formal contracts, loop invariants, termination proofs, and native Windows/WASM builds.
+description: Write, formally verify, test, debug, and compile Fang (.fg) programs on Windows, Linux, macOS, and WebAssembly using CLI JSON output or the built-in fang mcp server.
 ---
 
-# Fang Language Skill
+# Fang Language Skill (Multi-Agent)
 
-Use this skill when creating, verifying, or debugging `.fg` files in a Fang project.
+Use this skill with **any AI agent** (Claude, Gemini, Codex, Cursor, Windsurf, or custom tools) to write and verify `.fg` programs.
 
-## Contract Syntax
+## Key Commands
+
+- `fang check [file.fg] --format json` — verify contracts; returns `ok`, `failures`, `counterexample`, and `fix_hint`.
+- `fang test [file.fg] --format json` — verify and execute all `#[test]` functions (add `--interp` for fast interpreted runs).
+- `fang run [file.fg]` — verify, compile natively, and execute.
+- `fang build [file.fg] --target wasm32-unknown-unknown -o out.wasm` — cross-compile to WebAssembly.
+- `fang mcp` — stdio MCP server exposing `fang_check`, `fang_test`, `fang_run`, and `fang_build`.
+
+## v0.2 Syntax Highlights
 
 ```rust
-spec fn helper(x: i64) -> i64 { x + 1 }
+import "math.fg";
 
 #[total]
-pub fn example(buf: &[i64], i: usize, n: i64) -> i64
-    requires { i < buf.len() && n >= 0 && n <= 100 }
-    ensures { result >= buf[i] || result < buf[i] }
+pub fn clamp_all(buf: &mut [i64], lo: i64, hi: i64)
+    requires { lo <= hi }
 {
-    let mut k: i64 = 0;
-    while k < n
-        invariant { 0 <= k && k <= n }
-        decreases { n - k }
+    let mut i: usize = 0;
+    while i < buf.len()
+        invariant { i <= buf.len() }
+        decreases { buf.len() - i }
     {
-        k = k + 1;
+        let v = buf[i];
+        if v < lo {
+            buf[i] = lo;
+        } else if v > hi {
+            buf[i] = hi;
+        }
+        i = i + 1;
     }
-    buf[i]
+}
+
+#[test]
+fn test_clamp() {
+    let mut data: [i64; 3] = [-5, 50, 200];
+    clamp_all(data, 0, 100);
 }
 ```
 
-## Verification Workflow
+## Supported Types & Ops
 
-1. Run `fang check <file.fg> --verbose` to inspect per-function VCs.
-2. On **overflow** failures: tighten `requires` bounds or rewrite expressions (e.g. `lo + (hi - lo) / 2` instead of `(lo + hi) / 2`).
-3. On **bounds-check** failures: add `requires { index < buf.len() }` or prove `index < buf.len()` via a loop `invariant`.
-4. On **invariant-preserved** or **decreases** failures: strengthen loop invariants to capture the exact relationship between loop variables.
-5. For non-linear obligations where the built-in LIA solver returns `unknown`, run `fang check <file.fg> --solver auto` (uses Z3 if installed) or inspect with `--emit-smt`.
-6. Build verified native binaries with `fang build <file.fg> --release`.
+- Integers: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`
+- Other: `bool`, `&str`, `()`, `&[T]`, `&mut [T]`, `[T; N]`, `struct`
+- Bitwise & shifts (shift bounds proved automatically!): `&`, `|`, `^`, `<<`, `>>`
+- Attributes: `#[total]`, `#[test]`, `#[trusted]`, `#[unproved]`
+
+## Repair Loop for Agents
+
+1. Call `fang_check` (MCP) or `fang check <file.fg> --format json`.
+2. Read each entry in `failures[]`: inspect `kind`, `counterexample`, and `fix_hint`.
+3. Tighten `requires`, strengthen loop `invariant`, adjust `decreases`, or guard shifts/divisions/indexing.
+4. Re-run until `"ok": true`, then run `fang test` to confirm behavior.

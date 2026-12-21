@@ -4,6 +4,7 @@ use crate::ast::{Diagnostic, Span};
 pub enum TokenKind {
     // Literals & identifiers
     Int(i128),
+    Str(String),
     Ident(String),
 
     // Keywords
@@ -11,6 +12,7 @@ pub enum TokenKind {
     Pub,
     Spec,
     Struct,
+    Import,
     Let,
     Mut,
     If,
@@ -38,6 +40,8 @@ pub enum TokenKind {
     GtEq,    // >=
     AndAnd,  // &&
     OrOr,    // ||
+    Shl,     // <<
+    Shr,     // >>
     Arrow,   // ->
     Plus,
     Minus,
@@ -49,6 +53,8 @@ pub enum TokenKind {
     Eq,
     Bang,
     Amp,
+    Pipe,
+    Caret,
 
     // Punctuation
     Hash,
@@ -73,6 +79,10 @@ pub struct Token {
 }
 
 pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    tokenize_with_file(source, 0)
+}
+
+pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Diagnostic> {
     let chars: Vec<char> = source.chars().collect();
     let mut pos = 0;
     let mut line = 1usize;
@@ -80,6 +90,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut tokens = Vec::new();
 
     let peek = |p: usize| chars.get(p).copied();
+    let mk_span = |l: usize, c: usize, len: usize| Span::with_file(file_id, l, c, len);
 
     while pos < chars.len() {
         let ch = chars[pos];
@@ -131,7 +142,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 return Err(Diagnostic::error(
                     "E0001",
                     "unterminated block comment",
-                    Span::new(start_line, start_col, 2),
+                    mk_span(start_line, start_col, 2),
                 ));
             }
             continue;
@@ -139,6 +150,75 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
 
         let start_line = line;
         let start_col = col;
+
+        // String literal "..."
+        if ch == '"' {
+            pos += 1;
+            col += 1;
+            let mut buf = String::new();
+            let mut closed = false;
+            while pos < chars.len() {
+                let c = chars[pos];
+                if c == '"' {
+                    pos += 1;
+                    col += 1;
+                    closed = true;
+                    break;
+                }
+                if c == '\n' {
+                    return Err(Diagnostic::error(
+                        "E0005",
+                        "unterminated string literal",
+                        mk_span(start_line, start_col, buf.len() + 1),
+                    ));
+                }
+                if c == '\\' {
+                    pos += 1;
+                    col += 1;
+                    let esc = chars.get(pos).copied().ok_or_else(|| {
+                        Diagnostic::error(
+                            "E0005",
+                            "unterminated escape sequence in string literal",
+                            mk_span(start_line, start_col, buf.len() + 1),
+                        )
+                    })?;
+                    let decoded = match esc {
+                        '"' => '"',
+                        '\\' => '\\',
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        other => {
+                            return Err(Diagnostic::error(
+                                "E0006",
+                                format!("unknown escape sequence '\\{}'", other),
+                                mk_span(line, col.saturating_sub(1), 2),
+                            ));
+                        }
+                    };
+                    buf.push(decoded);
+                    pos += 1;
+                    col += 1;
+                } else {
+                    buf.push(c);
+                    pos += 1;
+                    col += 1;
+                }
+            }
+            if !closed {
+                return Err(Diagnostic::error(
+                    "E0005",
+                    "unterminated string literal",
+                    mk_span(start_line, start_col, buf.len() + 1),
+                ));
+            }
+            let len = buf.len() + 2;
+            tokens.push(Token {
+                kind: TokenKind::Str(buf),
+                span: mk_span(start_line, start_col, len),
+            });
+            continue;
+        }
 
         // Integer literal (decimal or 0x hex, supports `_`)
         if ch.is_ascii_digit() {
@@ -156,19 +236,19 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     return Err(Diagnostic::error(
                         "E0002",
                         "expected hex digits after '0x'",
-                        Span::new(start_line, start_col, pos - start_pos),
+                        mk_span(start_line, start_col, pos - start_pos),
                     ));
                 }
                 let val = i128::from_str_radix(&raw, 16).map_err(|_| {
                     Diagnostic::error(
                         "E0003",
                         format!("integer literal overflow: 0x{}", raw),
-                        Span::new(start_line, start_col, pos - start_pos),
+                        mk_span(start_line, start_col, pos - start_pos),
                     )
                 })?;
                 tokens.push(Token {
                     kind: TokenKind::Int(val),
-                    span: Span::new(start_line, start_col, pos - start_pos),
+                    span: mk_span(start_line, start_col, pos - start_pos),
                 });
             } else {
                 while pos < chars.len() && (chars[pos].is_ascii_digit() || chars[pos] == '_') {
@@ -180,12 +260,12 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     Diagnostic::error(
                         "E0003",
                         format!("integer literal overflow: {}", raw),
-                        Span::new(start_line, start_col, pos - start_pos),
+                        mk_span(start_line, start_col, pos - start_pos),
                     )
                 })?;
                 tokens.push(Token {
                     kind: TokenKind::Int(val),
-                    span: Span::new(start_line, start_col, pos - start_pos),
+                    span: mk_span(start_line, start_col, pos - start_pos),
                 });
             }
             continue;
@@ -204,6 +284,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 "pub" => TokenKind::Pub,
                 "spec" => TokenKind::Spec,
                 "struct" => TokenKind::Struct,
+                "import" => TokenKind::Import,
                 "let" => TokenKind::Let,
                 "mut" => TokenKind::Mut,
                 "if" => TokenKind::If,
@@ -226,7 +307,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
             };
             tokens.push(Token {
                 kind,
-                span: Span::new(start_line, start_col, pos - start_pos),
+                span: mk_span(start_line, start_col, pos - start_pos),
             });
             continue;
         }
@@ -235,7 +316,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if ch == '=' && peek(pos + 1) == Some('=') && peek(pos + 2) == Some('>') {
             tokens.push(Token {
                 kind: TokenKind::Implies,
-                span: Span::new(start_line, start_col, 3),
+                span: mk_span(start_line, start_col, 3),
             });
             pos += 3;
             col += 3;
@@ -248,6 +329,8 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
             ('!', Some('=')) => Some(TokenKind::BangEq),
             ('<', Some('=')) => Some(TokenKind::LtEq),
             ('>', Some('=')) => Some(TokenKind::GtEq),
+            ('<', Some('<')) => Some(TokenKind::Shl),
+            ('>', Some('>')) => Some(TokenKind::Shr),
             ('&', Some('&')) => Some(TokenKind::AndAnd),
             ('|', Some('|')) => Some(TokenKind::OrOr),
             ('-', Some('>')) => Some(TokenKind::Arrow),
@@ -256,7 +339,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if let Some(kind) = two {
             tokens.push(Token {
                 kind,
-                span: Span::new(start_line, start_col, 2),
+                span: mk_span(start_line, start_col, 2),
             });
             pos += 2;
             col += 2;
@@ -275,6 +358,8 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
             '=' => Some(TokenKind::Eq),
             '!' => Some(TokenKind::Bang),
             '&' => Some(TokenKind::Amp),
+            '|' => Some(TokenKind::Pipe),
+            '^' => Some(TokenKind::Caret),
             '#' => Some(TokenKind::Hash),
             '(' => Some(TokenKind::LParen),
             ')' => Some(TokenKind::RParen),
@@ -291,7 +376,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
         if let Some(kind) = one {
             tokens.push(Token {
                 kind,
-                span: Span::new(start_line, start_col, 1),
+                span: mk_span(start_line, start_col, 1),
             });
             pos += 1;
             col += 1;
@@ -301,13 +386,13 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Diagnostic> {
         return Err(Diagnostic::error(
             "E0004",
             format!("unexpected character '{}'", ch),
-            Span::new(start_line, start_col, 1),
+            mk_span(start_line, start_col, 1),
         ));
     }
 
     tokens.push(Token {
         kind: TokenKind::Eof,
-        span: Span::new(line, col, 1),
+        span: mk_span(line, col, 1),
     });
     Ok(tokens)
 }
@@ -322,17 +407,20 @@ mod tests {
             // line comment
             /* block
                comment */
+            import "math.fg";
             #[total]
             pub fn f(x: u8) -> u8
                 requires { x < 255 ==> x != 0xff }
-            { x + 1_0 }
+            { println("ok\n"); (x << 1) | (x >> 1) ^ (x & 3) }
         "#;
         let toks = tokenize(src).unwrap();
         assert!(toks.iter().any(|t| t.kind == TokenKind::Implies));
-        assert!(toks.iter().any(|t| t.kind == TokenKind::Int(255)));
-        assert!(toks.iter().any(|t| t.kind == TokenKind::Int(10)));
-        assert!(toks.iter().any(|t| t.kind == TokenKind::Hash));
-        assert!(toks.iter().any(|t| t.kind == TokenKind::Requires));
+        assert!(toks.iter().any(|t| t.kind == TokenKind::Import));
+        assert!(toks.iter().any(|t| t.kind == TokenKind::Shl));
+        assert!(toks.iter().any(|t| t.kind == TokenKind::Shr));
+        assert!(toks.iter().any(|t| t.kind == TokenKind::Pipe));
+        assert!(toks.iter().any(|t| t.kind == TokenKind::Caret));
+        assert!(toks.iter().any(|t| t.kind == TokenKind::Str("ok\n".into())));
     }
 
     #[test]

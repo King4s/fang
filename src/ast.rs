@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
-/// Source span with 1-based line and column coordinates.
+/// Source span with 0-based file index and 1-based line/column coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
+    pub file_id: usize,
     pub line: usize,
     pub col: usize,
     pub len: usize,
@@ -11,7 +12,11 @@ pub struct Span {
 
 impl Span {
     pub fn new(line: usize, col: usize, len: usize) -> Self {
-        Self { line, col, len: len.max(1) }
+        Self { file_id: 0, line, col, len: len.max(1) }
+    }
+
+    pub fn with_file(file_id: usize, line: usize, col: usize, len: usize) -> Self {
+        Self { file_id, line, col, len: len.max(1) }
     }
 }
 
@@ -69,7 +74,7 @@ impl Diagnostic {
         self
     }
 
-    /// Format diagnostic with source line snippet and caret indicator.
+    /// Format diagnostic against a single file/source pair.
     pub fn render(&self, filename: &str, source: &str) -> String {
         let mut out = format!("{}: {}[{}]: {}\n", filename, self.severity, self.code, self.message);
         if self.span.line > 0 {
@@ -95,6 +100,15 @@ impl Diagnostic {
         }
         out
     }
+
+    /// Format diagnostic using the multi-file table indexed by `span.file_id`.
+    pub fn render_files(&self, files: &[(String, String)]) -> String {
+        if let Some((name, src)) = files.get(self.span.file_id).or_else(|| files.first()) {
+            self.render(name, src)
+        } else {
+            self.render("<source>", "")
+        }
+    }
 }
 
 /// Language types in Fang.
@@ -107,8 +121,10 @@ pub enum Type {
     U8,
     Usize,
     Bool,
+    Str,
     Unit,
     Slice(Box<Type>),
+    MutSlice(Box<Type>),
     Array(Box<Type>, usize),
     Struct(String),
 }
@@ -126,6 +142,16 @@ impl Type {
         }
     }
 
+    /// Bit width of integer types (used for shift-bounds verification).
+    pub fn bit_width(&self) -> Option<i128> {
+        match self {
+            Type::U8 => Some(8),
+            Type::I32 | Type::U32 => Some(32),
+            Type::I64 | Type::U64 | Type::Usize => Some(64),
+            _ => None,
+        }
+    }
+
     pub fn is_int(&self) -> bool {
         self.int_bounds().is_some()
     }
@@ -139,12 +165,12 @@ impl Type {
     }
 
     pub fn is_seq(&self) -> bool {
-        matches!(self, Type::Slice(_) | Type::Array(_, _))
+        matches!(self, Type::Slice(_) | Type::MutSlice(_) | Type::Array(_, _))
     }
 
     pub fn elem_type(&self) -> Option<&Type> {
         match self {
-            Type::Slice(inner) | Type::Array(inner, _) => Some(inner),
+            Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) => Some(inner),
             _ => None,
         }
     }
@@ -152,7 +178,14 @@ impl Type {
     pub fn is_ffi_safe(&self) -> bool {
         matches!(
             self,
-            Type::I64 | Type::U64 | Type::I32 | Type::U32 | Type::U8 | Type::Usize | Type::Bool | Type::Unit
+            Type::I64
+                | Type::U64
+                | Type::I32
+                | Type::U32
+                | Type::U8
+                | Type::Usize
+                | Type::Bool
+                | Type::Unit
         )
     }
 
@@ -165,6 +198,7 @@ impl Type {
             "u8" => Some(Type::U8),
             "usize" => Some(Type::Usize),
             "bool" => Some(Type::Bool),
+            "str" => Some(Type::Str),
             "unit" => Some(Type::Unit),
             _ => None,
         }
@@ -181,8 +215,10 @@ impl fmt::Display for Type {
             Type::U8 => write!(f, "u8"),
             Type::Usize => write!(f, "usize"),
             Type::Bool => write!(f, "bool"),
+            Type::Str => write!(f, "&str"),
             Type::Unit => write!(f, "()"),
             Type::Slice(t) => write!(f, "&[{}]", t),
+            Type::MutSlice(t) => write!(f, "&mut [{}]", t),
             Type::Array(t, n) => write!(f, "[{}; {}]", t, n),
             Type::Struct(name) => write!(f, "{}", name),
         }
@@ -194,6 +230,7 @@ pub struct FnAttrs {
     pub total: bool,
     pub trusted: bool,
     pub unproved: bool,
+    pub test: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -243,6 +280,7 @@ pub struct Function {
 
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub imports: Vec<(String, Span)>,
     pub structs: Vec<StructDef>,
     pub specs: Vec<SpecFn>,
     pub functions: Vec<Function>,
@@ -266,6 +304,12 @@ pub enum Stmt {
     },
     Assign {
         name: String,
+        value: Expr,
+        span: Span,
+    },
+    IndexAssign {
+        target: String,
+        index: Expr,
         value: Expr,
         span: Span,
     },
@@ -303,6 +347,11 @@ pub enum BinOp {
     Mul,
     Div,
     Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
     Eq,
     Ne,
     Lt,
@@ -322,6 +371,11 @@ impl fmt::Display for BinOp {
             BinOp::Mul => "*",
             BinOp::Div => "/",
             BinOp::Mod => "%",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
             BinOp::Eq => "==",
             BinOp::Ne => "!=",
             BinOp::Lt => "<",
@@ -363,6 +417,7 @@ pub struct Expr {
 pub enum ExprKind {
     IntLit(i128),
     BoolLit(bool),
+    StrLit(String),
     Var(String),
     Result,
     Binary(BinOp, Box<Expr>, Box<Expr>),

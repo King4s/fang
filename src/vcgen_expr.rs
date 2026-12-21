@@ -1,0 +1,427 @@
+use crate::ast::{BinOp, Expr, ExprKind, Span, Type, UnOp};
+use crate::formula::{merge_sym_val, Formula, SymVal, Term, VcKind};
+use crate::vcgen::VcGen;
+
+impl<'a> VcGen<'a> {
+    pub(crate) fn eval_term(&mut self, expr: &Expr, check_runtime: bool) -> Term {
+        self.eval_expr(expr, check_runtime).into_term()
+    }
+
+    pub(crate) fn eval_formula(&mut self, expr: &Expr, check_runtime: bool) -> Formula {
+        self.eval_expr(expr, check_runtime).into_formula()
+    }
+
+    pub(crate) fn eval_expr(&mut self, expr: &Expr, check_runtime: bool) -> SymVal {
+        let ty = self.checked.expr_type(expr).clone();
+        match &expr.kind {
+            ExprKind::IntLit(n) => SymVal::Int(Term::Int(*n)),
+            ExprKind::BoolLit(b) => SymVal::Bool(Formula::Bool(*b)),
+            ExprKind::StrLit(_) => SymVal::Int(Term::Var(self.fresh_name("str"))),
+            ExprKind::Var(name) => self.env.get(name).cloned().unwrap_or_else(|| {
+                if ty == Type::Bool {
+                    SymVal::Bool(Formula::Atom(name.clone()))
+                } else {
+                    SymVal::Int(Term::Var(name.clone()))
+                }
+            }),
+            ExprKind::Result => self
+                .result_val
+                .clone()
+                .unwrap_or(SymVal::Int(Term::Var("result".into()))),
+            ExprKind::Unary(op, inner) => match op {
+                UnOp::Not => SymVal::Bool(Formula::not(self.eval_formula(inner, check_runtime))),
+                UnOp::Neg => {
+                    let t = self.eval_term(inner, check_runtime);
+                    let res = Term::neg(t);
+                    if check_runtime {
+                        if let Some((min, max)) = ty.int_bounds() {
+                            self.emit(
+                                VcKind::Overflow,
+                                format!("unary negation stays within {} bounds", ty),
+                                expr.span,
+                                Formula::And(vec![
+                                    Formula::Ge(res.clone(), Term::Int(min)),
+                                    Formula::Le(res.clone(), Term::Int(max)),
+                                ]),
+                            );
+                        }
+                    }
+                    SymVal::Int(res)
+                }
+            },
+            ExprKind::Binary(op, lhs, rhs) => {
+                self.eval_binary(*op, lhs, rhs, &ty, expr.span, check_runtime)
+            }
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                let c = self.eval_formula(cond, check_runtime);
+                let base_env = self.env.clone();
+                let base_pcs = self.path_conds.clone();
+
+                self.path_conds.push(c.clone());
+                let then_term = self.terminated;
+                let then_val = self.eval_block(then_branch);
+                let then_env = self.env.clone();
+                let then_terminated = self.terminated;
+
+                self.env = base_env.clone();
+                self.path_conds = base_pcs.clone();
+                self.terminated = then_term;
+                self.path_conds.push(Formula::not(c.clone()));
+                let else_val = else_branch.as_ref().and_then(|eb| self.eval_block(eb));
+                let else_env = self.env.clone();
+                let else_terminated = self.terminated;
+
+                self.path_conds = base_pcs;
+                self.env = base_env;
+                self.terminated = then_terminated && else_terminated;
+
+                if then_terminated && !else_terminated {
+                    self.env = else_env;
+                    self.path_conds.push(Formula::not(c));
+                    return else_val.unwrap_or(SymVal::Int(Term::Int(0)));
+                }
+                if else_terminated && !then_terminated {
+                    self.env = then_env;
+                    self.path_conds.push(c);
+                    return then_val.unwrap_or(SymVal::Int(Term::Int(0)));
+                }
+
+                let keys: Vec<String> = self.env.keys().cloned().collect();
+                for k in keys {
+                    if let (Some(t), Some(e)) = (then_env.get(&k), else_env.get(&k)) {
+                        self.env.insert(k, merge_sym_val(&c, t, e));
+                    }
+                }
+
+                match (then_val, else_val) {
+                    (Some(tv), Some(ev)) => merge_sym_val(&c, &tv, &ev),
+                    (Some(tv), None) => tv,
+                    (None, Some(ev)) => ev,
+                    (None, None) => SymVal::Int(Term::Int(0)),
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                self.eval_call(callee, args, &ty, expr.span, check_runtime)
+            }
+            ExprKind::Index { base, index } => {
+                let bt = self.eval_term(base, check_runtime);
+                let it = self.eval_term(index, check_runtime);
+                if check_runtime {
+                    let len_t = Term::Len(Box::new(bt.clone()));
+                    self.emit(
+                        VcKind::BoundsCheck,
+                        "index is within bounds (0 <= idx && idx < len)",
+                        expr.span,
+                        Formula::And(vec![
+                            Formula::Ge(it.clone(), Term::Int(0)),
+                            Formula::Lt(it.clone(), len_t),
+                        ]),
+                    );
+                }
+                let sel = Term::Select(Box::new(bt), Box::new(it));
+                if ty == Type::Bool {
+                    SymVal::Bool(Formula::Ne(sel, Term::Int(0)))
+                } else {
+                    SymVal::Int(sel)
+                }
+            }
+            ExprKind::Len(base) => {
+                let bt = self.eval_term(base, check_runtime);
+                SymVal::Int(Term::Len(Box::new(bt)))
+            }
+            ExprKind::ArrayLit(elems) => {
+                let name = self.fresh_name("arr");
+                let arr = Term::Var(name);
+                self.path_conds.push(Formula::Eq(
+                    Term::Len(Box::new(arr.clone())),
+                    Term::Int(elems.len() as i128),
+                ));
+                for (i, e) in elems.iter().enumerate() {
+                    let val = self.eval_term(e, check_runtime);
+                    self.path_conds.push(Formula::Eq(
+                        Term::Select(Box::new(arr.clone()), Box::new(Term::Int(i as i128))),
+                        val,
+                    ));
+                }
+                SymVal::Int(arr)
+            }
+            ExprKind::StructLit { name, fields } => {
+                let sym = Term::Var(self.fresh_name(name));
+                for (fname, fexpr) in fields {
+                    let val = self.eval_term(fexpr, check_runtime);
+                    self.path_conds.push(Formula::Eq(
+                        Term::Field(Box::new(sym.clone()), fname.clone()),
+                        val,
+                    ));
+                }
+                SymVal::Int(sym)
+            }
+            ExprKind::FieldAccess { base, field } => {
+                let bt = self.eval_term(base, check_runtime);
+                let fld = Term::Field(Box::new(bt), field.clone());
+                if ty == Type::Bool {
+                    SymVal::Bool(Formula::Ne(fld, Term::Int(0)))
+                } else {
+                    SymVal::Int(fld)
+                }
+            }
+            ExprKind::Cast { expr: inner, ty: target } => {
+                let t = self.eval_term(inner, check_runtime);
+                if check_runtime {
+                    if let Some((min, max)) = target.int_bounds() {
+                        self.emit(
+                            VcKind::Overflow,
+                            format!("cast to {} stays in bounds [{}, {}]", target, min, max),
+                            expr.span,
+                            Formula::And(vec![
+                                Formula::Ge(t.clone(), Term::Int(min)),
+                                Formula::Le(t.clone(), Term::Int(max)),
+                            ]),
+                        );
+                    }
+                }
+                SymVal::Int(t)
+            }
+        }
+    }
+
+    fn eval_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        res_ty: &Type,
+        span: Span,
+        check_runtime: bool,
+    ) -> SymVal {
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let lt = self.eval_term(lhs, check_runtime);
+                let rt = self.eval_term(rhs, check_runtime);
+                let res = match op {
+                    BinOp::Add => Term::add(lt, rt),
+                    BinOp::Sub => Term::sub(lt, rt),
+                    BinOp::Mul => Term::mul(lt, rt),
+                    _ => unreachable!(),
+                };
+                if check_runtime {
+                    if let Some((min, max)) = res_ty.int_bounds() {
+                        self.emit(
+                            VcKind::Overflow,
+                            format!("arithmetic '{}' does not overflow {}", op, res_ty),
+                            span,
+                            Formula::And(vec![
+                                Formula::Ge(res.clone(), Term::Int(min)),
+                                Formula::Le(res.clone(), Term::Int(max)),
+                            ]),
+                        );
+                    }
+                }
+                SymVal::Int(res)
+            }
+            BinOp::Div | BinOp::Mod => {
+                let lt = self.eval_term(lhs, check_runtime);
+                let rt = self.eval_term(rhs, check_runtime);
+                if check_runtime {
+                    self.emit(
+                        VcKind::DivByZero,
+                        format!("divisor for '{}' is non-zero", op),
+                        span,
+                        Formula::Ne(rt.clone(), Term::Int(0)),
+                    );
+                    if res_ty.is_signed() {
+                        if let Some((min, _)) = res_ty.int_bounds() {
+                            self.emit(
+                                VcKind::Overflow,
+                                format!("signed '{}' does not overflow {}/-1", op, res_ty),
+                                span,
+                                Formula::not(Formula::And(vec![
+                                    Formula::Eq(lt.clone(), Term::Int(min)),
+                                    Formula::Eq(rt.clone(), Term::Int(-1)),
+                                ])),
+                            );
+                        }
+                    }
+                }
+                let res = if op == BinOp::Div {
+                    Term::div(lt, rt)
+                } else {
+                    Term::rem(lt, rt)
+                };
+                SymVal::Int(res)
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let _lt = self.eval_term(lhs, check_runtime);
+                let rt = self.eval_term(rhs, check_runtime);
+                if check_runtime {
+                    if let Some(width) = res_ty.bit_width() {
+                        self.emit(
+                            VcKind::ShiftBounds,
+                            format!(
+                                "shift amount for '{}' is within [0, {}) for {}",
+                                op, width, res_ty
+                            ),
+                            span,
+                            Formula::And(vec![
+                                Formula::Ge(rt.clone(), Term::Int(0)),
+                                Formula::Lt(rt, Term::Int(width)),
+                            ]),
+                        );
+                    }
+                }
+                self.fresh_sym("shift", res_ty)
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                let _lt = self.eval_term(lhs, check_runtime);
+                let _rt = self.eval_term(rhs, check_runtime);
+                self.fresh_sym("bit", res_ty)
+            }
+            BinOp::Eq => {
+                if self.checked.expr_type(lhs) == &Type::Bool {
+                    let lf = self.eval_formula(lhs, check_runtime);
+                    let rf = self.eval_formula(rhs, check_runtime);
+                    SymVal::Bool(Formula::And(vec![
+                        Formula::implies(lf.clone(), rf.clone()),
+                        Formula::implies(rf, lf),
+                    ]))
+                } else if self.checked.expr_type(lhs) == &Type::Str {
+                    SymVal::Bool(Formula::Atom(self.fresh_name("streq")))
+                } else {
+                    SymVal::Bool(Formula::Eq(
+                        self.eval_term(lhs, check_runtime),
+                        self.eval_term(rhs, check_runtime),
+                    ))
+                }
+            }
+            BinOp::Ne => {
+                if self.checked.expr_type(lhs) == &Type::Bool {
+                    let lf = self.eval_formula(lhs, check_runtime);
+                    let rf = self.eval_formula(rhs, check_runtime);
+                    SymVal::Bool(Formula::not(Formula::And(vec![
+                        Formula::implies(lf.clone(), rf.clone()),
+                        Formula::implies(rf, lf),
+                    ])))
+                } else if self.checked.expr_type(lhs) == &Type::Str {
+                    SymVal::Bool(Formula::Atom(self.fresh_name("strne")))
+                } else {
+                    SymVal::Bool(Formula::Ne(
+                        self.eval_term(lhs, check_runtime),
+                        self.eval_term(rhs, check_runtime),
+                    ))
+                }
+            }
+            BinOp::Lt => SymVal::Bool(Formula::Lt(
+                self.eval_term(lhs, check_runtime),
+                self.eval_term(rhs, check_runtime),
+            )),
+            BinOp::Le => SymVal::Bool(Formula::Le(
+                self.eval_term(lhs, check_runtime),
+                self.eval_term(rhs, check_runtime),
+            )),
+            BinOp::Gt => SymVal::Bool(Formula::Gt(
+                self.eval_term(lhs, check_runtime),
+                self.eval_term(rhs, check_runtime),
+            )),
+            BinOp::Ge => SymVal::Bool(Formula::Ge(
+                self.eval_term(lhs, check_runtime),
+                self.eval_term(rhs, check_runtime),
+            )),
+            BinOp::And => {
+                let lf = self.eval_formula(lhs, check_runtime);
+                let rf = self.eval_formula(rhs, check_runtime);
+                SymVal::Bool(Formula::And(vec![lf, rf]))
+            }
+            BinOp::Or => {
+                let lf = self.eval_formula(lhs, check_runtime);
+                let rf = self.eval_formula(rhs, check_runtime);
+                SymVal::Bool(Formula::Or(vec![lf, rf]))
+            }
+            BinOp::Implies => {
+                let lf = self.eval_formula(lhs, check_runtime);
+                let rf = self.eval_formula(rhs, check_runtime);
+                SymVal::Bool(Formula::implies(lf, rf))
+            }
+        }
+    }
+
+    fn eval_call(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        ret_ty: &Type,
+        span: Span,
+        check_runtime: bool,
+    ) -> SymVal {
+        if let Some(sp) = self.checked.spec_map.get(callee).cloned() {
+            let arg_vals: Vec<SymVal> = args.iter().map(|a| self.eval_expr(a, false)).collect();
+            if self.spec_depth > 8 {
+                let ts: Vec<Term> = arg_vals.into_iter().map(|v| v.into_term()).collect();
+                return SymVal::Int(Term::App(callee.to_string(), ts));
+            }
+            let saved_env = self.env.clone();
+            self.spec_depth += 1;
+            for (p, v) in sp.params.iter().zip(arg_vals) {
+                self.env.insert(p.name.clone(), v);
+            }
+            let out = self.eval_expr(&sp.body, false);
+            self.spec_depth -= 1;
+            self.env = saved_env;
+            return out;
+        }
+
+        let arg_vals: Vec<SymVal> = args
+            .iter()
+            .map(|a| self.eval_expr(a, check_runtime))
+            .collect();
+
+        if let Some(f) = self.checked.fn_map.get(callee).cloned() {
+            let saved_env = self.env.clone();
+            let saved_res = self.result_val.clone();
+
+            for (p, v) in f.params.iter().zip(arg_vals.iter()) {
+                self.env.insert(p.name.clone(), v.clone());
+            }
+
+            if check_runtime {
+                for req in &f.requires {
+                    let goal = self.eval_formula(req, false);
+                    self.emit(
+                        VcKind::Precondition,
+                        format!("precondition of '{}' holds at call site", callee),
+                        span,
+                        goal,
+                    );
+                }
+            }
+
+            let ret = self.fresh_sym(&format!("ret_{}", callee), ret_ty);
+            self.result_val = Some(ret.clone());
+            let mut post_facts = Vec::new();
+            for ens in &f.ensures {
+                post_facts.push(self.eval_formula(ens, false));
+            }
+
+            self.env = saved_env;
+            self.result_val = saved_res;
+            self.path_conds.extend(post_facts);
+
+            // Havoc any &mut slice variable passed in, preserving its length
+            for (p, a) in f.params.iter().zip(args.iter()) {
+                if matches!(p.ty, Type::MutSlice(_)) {
+                    if let ExprKind::Var(name) = &a.kind {
+                        if let Some(ty) = self.var_types.get(name).cloned() {
+                            self.havoc_preserving_seq_len("mut", name, &ty);
+                        }
+                    }
+                }
+            }
+            return ret;
+        }
+
+        self.fresh_sym("call", ret_ty)
+    }
+}

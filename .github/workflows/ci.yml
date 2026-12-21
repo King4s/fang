@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Run unit and integration tests
+        run: cargo test
+      - name: Verify examples
+        run: |
+          cargo run -- check examples/clamp.fg --format json
+          cargo run -- check examples/safe_slice.fg --format json
+          cargo run -- check examples/binary_search.fg --format json
+          cargo run -- check examples/buffer_clamp.fg --format json
+          cargo run -- check examples/checksum.fg --format json
+          cargo run -- check examples/multi_file/src/main.fg --format json
+      - name: Run verified #[test] examples
+        run: |
+          cargo run -- test examples/buffer_clamp.fg
+          cargo run -- test examples/checksum.fg
+          cargo run -- test examples/multi_file/src/main.fg
+      - name: Build WebAssembly module
+        run: cargo run -- build examples/clamp.fg --target wasm32-unknown-unknown -o target/clamp.wasm

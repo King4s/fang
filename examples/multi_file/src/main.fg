@@ -1,0 +1,15 @@
+import "math.fg";
+
+#[test]
+fn test_math_import() {
+    let s = safe_add(20, 22);
+    let d = safe_sub(s, 10);
+    assert { s == 42 };
+    assert { d == 32 };
+}
+
+fn main() {
+    println("Multi-file Fang result:");
+    println(safe_add(20, 22));
+    println(safe_sub(50, 8));
+}
