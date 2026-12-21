@@ -1,6 +1,6 @@
 ---
 name: fang
-description: Headless, zero-dependency verified systems language for AI agents. Write, auto-repair, formally verify, certify (SHA-256), test, explain, and export Fang (.fg) modules to C, TS/JS/WASM, Python, Go, Rust, or LLM tool JSON via CLI, NDJSON batch, LSP, or the 10-tool fang mcp server.
+description: Headless, zero-dependency verified systems language for AI agents. Write, auto-repair, formally verify, certify (SHA-256), test, explain, and export Fang (.fg) modules to C, TS/JS/WASM, Python, Go, Rust, or LLM tool JSON via CLI, NDJSON batch, LSP, or the 13-tool fang mcp server.
 ---
 
 # Fang Language Skill (Headless / Pure AI)
@@ -15,6 +15,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang witness <file.fg> --format json`
 - `fang bench [file.fg] --format json`
 - `fang eval [--format json] [--record [file]] [--compare [file]]`
+- `fang loop --plan | --judge [--record] | --improve-cmd <cmd>`
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
 - `fang batch` (high-throughput NDJSON stdio worker)
 - `fang test [file.fg] --format json`
@@ -23,7 +24,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang build <file.fg> --backend c --emit-c`
 - `fang doctor`
 - `fang lsp` (headless stdio LSP server)
-- `fang mcp` (12 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`)
+- `fang mcp` (13 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`)
 
 ## Language & Verification Features
 

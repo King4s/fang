@@ -187,7 +187,7 @@ fn mcp_11_tools_and_batch_witness_work() {
     let list = rpc(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
     assert!(matches!(
         list.get("result").and_then(|r| r.get("tools")),
-        Some(fang::json::JsonValue::Array(a)) if a.len() == 12
+        Some(fang::json::JsonValue::Array(a)) if a.len() == 13
     ));
     let w = rpc(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fang_witness","arguments":{"source":"pub fn bad(a: i64, b: i64) -> i64 { a / b }"}}}"#);
     assert_eq!(w.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()), Some(false));

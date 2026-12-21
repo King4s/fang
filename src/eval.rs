@@ -152,7 +152,7 @@ pub fn run_scorecard() -> EvalScorecard {
         cold_prove_us,
         batch_ops_per_sec,
         stdlib_modules: crate::stdlib::list_modules().len(),
-        mcp_tools: 12,
+        mcp_tools: 13,
         bindgen_langs: 7,
     }
 }

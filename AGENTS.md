@@ -14,6 +14,7 @@
 - Executable counterexample witnesses + `#[test]` repros: `fang witness <file.fg> --format json`
 - Performance benchmark: `fang bench [file.fg] --format json`
 - Locked version-to-version scorecard: `fang eval [--format json] [--record [file]] [--compare [file]]`
+- Adaptive self-stopping improvement loop: `fang loop (--plan | --judge [--record] | --improve-cmd <cmd>) [--test-cmd <cmd>] [--max-rounds <n>] [--patience <n>] [--budget-secs <n>] [--stop-on-perfect] [--git-guard]`
 - Proof certificate (SHA-256): `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
 - NDJSON batch worker (stdio): `fang batch`
 - Verify + run `#[test]`: `fang test [file.fg] --format json`
@@ -23,7 +24,7 @@
 - Portable C11 emit: `fang build <file.fg> --backend c --emit-c`
 - Toolchain diagnostics: `fang doctor`
 - Headless LSP server: `fang lsp`
-- MCP server (12 tools): `fang mcp` (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`)
+- MCP server (13 tools): `fang mcp` (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`)
 
 ## Embedded Stdlib (10 verified modules)
 

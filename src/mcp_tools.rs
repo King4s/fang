@@ -219,3 +219,73 @@ pub(crate) fn call_eval() -> JsonValue {
     let ok = sc.soundness_bugs == 0;
     tool_result(crate::eval::scorecard_to_json(&sc).to_json(), !ok)
 }
+
+pub(crate) fn call_loop(args: Option<&JsonValue>) -> JsonValue {
+    use crate::loop_engine::{
+        append_history, build_brief_json, judge_round, read_last_history, LoopConfig,
+        RoundDecision,
+    };
+
+    let mode = args
+        .and_then(|a| a.get("mode"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("plan");
+    let history_path = args
+        .and_then(|a| a.get("history_path"))
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("benchmarks/history.jsonl"));
+    let record = args
+        .and_then(|a| a.get("record"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let cfg = LoopConfig {
+        history_path: history_path.clone(),
+        ..LoopConfig::default()
+    };
+    let prev = read_last_history(&history_path);
+    let sc = crate::eval::run_scorecard();
+
+    match mode {
+        "plan" => {
+            let brief = build_brief_json(1, &sc, prev.as_ref(), 0, &cfg);
+            tool_result(brief.to_json(), sc.soundness_bugs > 0)
+        }
+        "judge" => {
+            let j = judge_round(prev.as_ref(), &sc, cfg.min_speedup_pct);
+            let sc_json = crate::eval::scorecard_to_json(&sc);
+            let recorded = if record && j.decision == RoundDecision::Keep {
+                if let Err(e) = append_history(&history_path, &sc_json) {
+                    return tool_result(
+                        JsonValue::obj(vec![
+                            ("ok", JsonValue::Bool(false)),
+                            ("error", JsonValue::Str(e)),
+                        ])
+                        .to_json(),
+                        true,
+                    );
+                }
+                true
+            } else {
+                false
+            };
+            let payload = JsonValue::obj(vec![
+                ("decision", JsonValue::Str(j.decision.as_str().into())),
+                ("improved", JsonValue::Bool(j.improved)),
+                ("reason", JsonValue::Str(j.reason)),
+                ("recorded", JsonValue::Bool(recorded)),
+                ("scorecard", sc_json),
+            ]);
+            tool_result(payload.to_json(), j.decision == RoundDecision::Reject)
+        }
+        other => tool_result(
+            JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(false)),
+                ("error", JsonValue::Str(format!("unknown mode '{}'; expected 'plan' or 'judge'", other))),
+            ])
+            .to_json(),
+            true,
+        ),
+    }
+}

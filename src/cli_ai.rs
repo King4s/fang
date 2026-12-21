@@ -421,3 +421,169 @@ pub fn cmd_eval(args: &[String]) -> i32 {
     }
     if sc.soundness_bugs == 0 { 0 } else { 1 }
 }
+
+pub fn cmd_loop(args: &[String]) -> i32 {
+    use fang::loop_engine::{
+        append_history, build_brief_json, format_judge_text, format_loop_summary_text,
+        format_plan_text, judge_round, read_last_history, run_autonomous_loop, LoopConfig,
+        RoundDecision,
+    };
+    use std::path::PathBuf;
+
+    let mut cfg = LoopConfig::default();
+    let mut plan_mode = false;
+    let mut judge_mode = false;
+    let mut record = false;
+    let mut json_fmt = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "--plan" => plan_mode = true,
+            "--judge" => judge_mode = true,
+            "--record" => record = true,
+            "--stop-on-perfect" => cfg.stop_on_perfect = true,
+            "--git-guard" => cfg.git_guard = true,
+            "--format" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()).and_then(|s| parse_format(s).ok()) {
+                    Some(fmt) => json_fmt = fmt,
+                    None => {
+                        eprintln!("error: --format expects 'text' or 'json'");
+                        return 1;
+                    }
+                }
+            }
+            "--improve-cmd" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("error: missing value for --improve-cmd");
+                    return 1;
+                };
+                cfg.improve_cmd = Some(v.clone());
+            }
+            "--test-cmd" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("error: missing value for --test-cmd");
+                    return 1;
+                };
+                cfg.test_cmd = Some(v.clone());
+            }
+            "--max-rounds" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(n) if n > 0 => cfg.max_rounds = n,
+                    _ => {
+                        eprintln!("error: --max-rounds expects a positive integer");
+                        return 1;
+                    }
+                }
+            }
+            "--patience" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(n) => cfg.patience = n,
+                    None => {
+                        eprintln!("error: --patience expects a non-negative integer");
+                        return 1;
+                    }
+                }
+            }
+            "--budget-secs" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(n) => cfg.budget_secs = n,
+                    None => {
+                        eprintln!("error: --budget-secs expects a non-negative integer");
+                        return 1;
+                    }
+                }
+            }
+            "--min-speedup" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<f64>().ok()) {
+                    Some(n) if n >= 0.0 => cfg.min_speedup_pct = n,
+                    _ => {
+                        eprintln!("error: --min-speedup expects a non-negative number");
+                        return 1;
+                    }
+                }
+            }
+            "--history" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("error: missing value for --history");
+                    return 1;
+                };
+                cfg.history_path = PathBuf::from(v);
+            }
+            "--report" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("error: missing value for --report");
+                    return 1;
+                };
+                cfg.report_path = Some(PathBuf::from(v));
+            }
+            other => {
+                eprintln!("error: unknown flag '{}'", other);
+                return 1;
+            }
+        }
+        i += 1;
+    }
+
+    if plan_mode {
+        let prev = read_last_history(&cfg.history_path);
+        let sc = fang::eval::run_scorecard();
+        let brief = build_brief_json(1, &sc, prev.as_ref(), 0, &cfg);
+        if json_fmt {
+            println!("{}", brief.to_json());
+        } else {
+            print!("{}", format_plan_text(&brief));
+        }
+        return if sc.soundness_bugs == 0 { 0 } else { 1 };
+    }
+
+    if judge_mode {
+        let prev = read_last_history(&cfg.history_path);
+        let sc = fang::eval::run_scorecard();
+        let j = judge_round(prev.as_ref(), &sc, cfg.min_speedup_pct);
+        let sc_json = fang::eval::scorecard_to_json(&sc);
+        if record && j.decision == RoundDecision::Keep {
+            if let Err(e) = append_history(&cfg.history_path, &sc_json) {
+                eprintln!("error: {}", e);
+                return 1;
+            }
+        }
+        if json_fmt {
+            let payload = JsonValue::obj(vec![
+                ("decision", JsonValue::Str(j.decision.as_str().into())),
+                ("improved", JsonValue::Bool(j.improved)),
+                ("reason", JsonValue::Str(j.reason.clone())),
+                ("recorded", JsonValue::Bool(record && j.decision == RoundDecision::Keep)),
+                ("scorecard", sc_json),
+            ]);
+            println!("{}", payload.to_json());
+        } else {
+            print!("{}", format_judge_text(&j, &sc));
+        }
+        return if j.decision == RoundDecision::Keep { 0 } else { 1 };
+    }
+
+    match run_autonomous_loop(&cfg) {
+        Ok(summary) => {
+            if json_fmt {
+                println!("{}", summary.to_json());
+            } else {
+                print!("{}", format_loop_summary_text(&summary));
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            1
+        }
+    }
+}

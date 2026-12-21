@@ -14,6 +14,7 @@ pub mod json;
 pub mod lexer;
 pub mod linear;
 pub mod loader;
+pub mod loop_engine;
 pub mod lsp;
 pub mod mcp;
 mod mcp_tools;

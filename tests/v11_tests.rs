@@ -208,7 +208,7 @@ fn mcp_v3_10_tools_repair_cert_bindgen() {
     let _ = rpc(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.1"}}}"#);
 
     let tools = rpc(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
-    assert!(matches!(tools.get("result").and_then(|r| r.get("tools")), Some(fang::json::JsonValue::Array(a)) if a.len() == 12));
+    assert!(matches!(tools.get("result").and_then(|r| r.get("tools")), Some(fang::json::JsonValue::Array(a)) if a.len() == 13));
 
     let rep = rpc(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fang_repair","arguments":{"source":"pub fn inc(x: u8) -> u8 { x + 1 }"}}}"#);
     assert_eq!(rep.get("result").and_then(|r| r.get("isError")).and_then(|v| v.as_bool()), Some(false));

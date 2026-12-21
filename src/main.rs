@@ -42,6 +42,7 @@ fn run_cli(args: &[String]) -> i32 {
         "witness" => cli_ai::cmd_witness(&args[1..]),
         "bench" => cli_ai::cmd_bench(&args[1..]),
         "eval" => cli_ai::cmd_eval(&args[1..]),
+        "loop" => cli_ai::cmd_loop(&args[1..]),
         "cert" => cli_ai::cmd_cert(&args[1..]),
         "batch" => cli_ai::cmd_batch(),
         "test" => cmd_test(&args[1..]),

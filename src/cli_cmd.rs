@@ -22,6 +22,10 @@ USAGE:
     fang witness     <file.fg> [--format text|json] [--solver builtin|z3|auto]
     fang bench       [file.fg] [--format text|json]
     fang eval        [--format text|json] [--record [file]] [--compare [file]]
+    fang loop        (--plan | --judge [--record] | --improve-cmd <cmd>) [--test-cmd <cmd>]
+                               [--max-rounds <n>] [--patience <n>] [--budget-secs <n>]
+                               [--min-speedup <pct>] [--stop-on-perfect] [--git-guard]
+                               [--history <file>] [--report <file>] [--format text|json]
     fang cert        <file.fg> [-o <cert.json>] [--solver builtin|z3|auto]
     fang cert        --verify <cert.json>
     fang batch                 Run high-throughput NDJSON batch worker on stdio
@@ -32,7 +36,7 @@ USAGE:
     fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
     fang bindgen     <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>]
     fang lsp                   Start headless stdio Language Server
-    fang mcp                   Start built-in stdio MCP server (12 tools for any AI)
+    fang mcp                   Start built-in stdio MCP server (13 tools for any AI)
     fang doctor                Check local toolchain (rustc, wasm32, z3, gcc/clang)
     fang agent-setup [dir]     Generate universal AI configs (AGENTS/CLAUDE/GEMINI, .mcp.json, SKILL.md)
     fang init        <dir>     Scaffold a new Fang project
@@ -391,6 +395,7 @@ Use `fang` to write, formally verify, test, explain, and export safe `.fg` code 
 - `fang witness <file.fg> --format json` — replay counterexamples in the interpreter and emit `#[test]` repro functions.\n\
 - `fang bench [file.fg] --format json` — benchmark parse, typecheck, VCGen, cold proof, and cached proof times.\n\
 - `fang eval [--format json] [--record [file]] [--compare [file]]` — locked deterministic scorecard across versions.\n\
+- `fang loop --plan | --judge [--record] | --improve-cmd <cmd>` — adaptive self-stopping improvement loop with regression gate.\n\
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>` — tamper-evident SHA-256 proof certificates.\n\
 - `fang batch` — high-throughput NDJSON worker on stdio (zero per-request spawn overhead).\n\
 - `fang test [file.fg] --format json` — verifies contracts and runs all `#[test]` functions.\n\
@@ -401,7 +406,7 @@ Use `fang` to write, formally verify, test, explain, and export safe `.fg` code 
 - `fang build [file.fg] --target wasm32-unknown-unknown` — cross-compile to WebAssembly.\n\
 - `fang doctor` — check local toolchain status.\n\
 - `fang lsp` — headless stdio Language Server.\n\
-- `fang mcp` — built-in stdio MCP server (12 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`).\n\n\
+- `fang mcp` — built-in stdio MCP server (13 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`).\n\n\
 ## Embedded Stdlib\n\
 `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`\n\n\
 ## MCP Config (Claude Code / Gemini / Antigravity / Codex / Cursor / Windsurf / custom)\n\
@@ -409,7 +414,7 @@ Use `fang` to write, formally verify, test, explain, and export safe `.fg` code 
     let mcp_json = "{\n  \"mcpServers\": {\n    \"fang\": {\n      \"command\": \"fang\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n";
     let skill_md = "---\n\
 name: fang\n\
-description: Headless, zero-dependency verified systems language for AI agents. Write, auto-repair, formally verify, certify (SHA-256), test, explain, and export Fang (.fg) modules to C, TS/JS/WASM, Python, Go, Rust, or LLM tool JSON via CLI, NDJSON batch, LSP, or the 10-tool fang mcp server.\n\
+description: Headless, zero-dependency verified systems language for AI agents. Write, auto-repair, formally verify, certify (SHA-256), test, explain, and export Fang (.fg) modules to C, TS/JS/WASM, Python, Go, Rust, or LLM tool JSON via CLI, NDJSON batch, LSP, or the 13-tool fang mcp server.\n\
 ---\n\n\
 # Fang Language Skill (Headless / Pure AI)\n\n\
 Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Windsurf, custom pipelines). Versions use date-and-time CalVer (`YYYY.M.D+HHMM`).\n\n\
@@ -420,6 +425,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang witness <file.fg> --format json`\n\
 - `fang bench [file.fg] --format json`\n\
 - `fang eval [--format json] [--record [file]] [--compare [file]]`\n\
+- `fang loop --plan | --judge [--record] | --improve-cmd <cmd>`\n\
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`\n\
 - `fang batch` (NDJSON stdio worker)\n\
 - `fang test [file.fg] --format json`\n\
@@ -428,7 +434,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang build <file.fg> --backend c --emit-c`\n\
 - `fang doctor`\n\
 - `fang lsp` (headless stdio LSP server)\n\
-- `fang mcp` (12 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`)\n\n\
+- `fang mcp` (13 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`)\n\n\
 ## Language & Verification Features\n\n\
 - Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)\n\
 - Embedded stdlib (10 modules): `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`\n\
