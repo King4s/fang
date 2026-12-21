@@ -194,3 +194,38 @@ fn mcp_11_tools_and_batch_witness_work() {
     drop(m_in);
     let _ = mcp.wait();
 }
+
+#[test]
+fn result_f64_compiles_natively() {
+    let src = r#"import "std/core.fg";
+
+#[total]
+pub fn safe_div(a: f64, b: f64) -> Result<f64, i64> {
+    if b == 0.0 {
+        return Result::<f64, i64>::Err(1);
+    }
+    Result::<f64, i64>::Ok(a / b)
+}
+
+fn main() {
+    match safe_div(10.0, 4.0) {
+        Result::Ok(v) => { println(v); }
+        Result::Err(e) => { println(e); }
+    }
+}
+"#;
+    let tmp = std::env::temp_dir().join(format!("fang_res_f64_{}.fg", std::process::id()));
+    std::fs::write(&tmp, src).unwrap();
+    let out = Command::new(fang_bin())
+        .args(["run", tmp.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        out.status.success(),
+        "fang run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("2.5"), "unexpected stdout: {}", stdout);
+}

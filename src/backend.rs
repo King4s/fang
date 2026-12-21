@@ -314,7 +314,7 @@ impl<'a> RustEmitter<'a> {
     }
 
     fn emit_struct(&mut self, s: &StructDef) {
-        self.line("#[derive(Debug, Clone, Copy, PartialEq, Eq)]");
+        self.line("#[derive(Debug, Clone, Copy, PartialEq)]");
         let vis = if s.is_pub { "pub " } else { "" };
         self.line(&format!("{}struct {} {{", vis, s.name));
         self.indent += 1;
@@ -326,7 +326,7 @@ impl<'a> RustEmitter<'a> {
     }
 
     fn emit_enum(&mut self, e: &EnumDef) {
-        self.line("#[derive(Debug, Clone, Copy, PartialEq, Eq)]");
+        self.line("#[derive(Debug, Clone, Copy, PartialEq)]");
         let vis = if e.is_pub { "pub " } else { "" };
         self.line(&format!("{}enum {} {{", vis, e.name));
         self.indent += 1;
