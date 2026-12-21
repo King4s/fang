@@ -19,7 +19,7 @@ pub fn generate_bindings(
         .and_then(|s| s.to_str())
         .unwrap_or("fang_lib");
 
-    let exports: Vec<&Function> = checked
+    let scalar_exports: Vec<&Function> = checked
         .program
         .functions
         .iter()
@@ -32,14 +32,27 @@ pub fn generate_bindings(
         })
         .collect();
 
+    let slice_exports: Vec<&Function> = checked
+        .program
+        .functions
+        .iter()
+        .filter(|f| {
+            f.is_pub
+                && f.name != "main"
+                && !f.attrs.test
+                && f.params.iter().all(|p| p.ty.is_bindgen_param())
+                && f.ret_type.is_ffi_safe()
+        })
+        .collect();
+
     match lang {
-        "c" => emit_c_bindings(checked, stem, out_dir, &exports),
+        "c" => emit_c_bindings(checked, stem, out_dir, &slice_exports),
         "rust" => emit_rust_bindings(checked, stem, out_dir),
-        "ts" => emit_ts_wasm_bindings(checked, stem, out_dir, &exports),
-        "js" => emit_js_wasm_bindings(checked, stem, out_dir, &exports),
-        "go" => emit_go_bindings(checked, stem, out_dir, &exports),
-        "python" => emit_python_bindings(checked, stem, out_dir, &exports),
-        "schema" => emit_tool_schema(stem, out_dir, &exports),
+        "ts" => emit_ts_wasm_bindings(checked, stem, out_dir, &scalar_exports),
+        "js" => emit_js_wasm_bindings(checked, stem, out_dir, &scalar_exports),
+        "go" => emit_go_bindings(checked, stem, out_dir, &slice_exports),
+        "python" => emit_python_bindings(checked, stem, out_dir, &slice_exports),
+        "schema" => emit_tool_schema(stem, out_dir, &scalar_exports),
         other => Err(format!(
             "unsupported bindgen language '{}'; expected c, ts, js, python, go, rust, or schema",
             other
@@ -64,11 +77,15 @@ fn emit_c_bindings(
         g = guard
     );
     for f in exports {
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .map(|p| format!("{} {}", c_type(&p.ty), p.name))
-            .collect();
+        let mut params: Vec<String> = Vec::new();
+        for p in &f.params {
+            if p.ty.is_byte_slice() {
+                params.push(format!("const uint8_t* {}", p.name));
+                params.push(format!("size_t {}_len", p.name));
+            } else {
+                params.push(format!("{} {}", c_type(&p.ty), p.name));
+            }
+        }
         let plist = if params.is_empty() { "void".into() } else { params.join(", ") };
         hdr.push_str(&format!("{} {}({});\n", c_type(&f.ret_type), f.name, plist));
     }
@@ -200,11 +217,46 @@ fn emit_python_bindings(
         output_path: lib_path.clone(),
     };
     let mut rs = RustNativeBackend.emit_source(checked, &opts);
-    // Mark exported pub scalar functions as `#[no_mangle] pub extern "C" fn`.
+    // Mark scalar exports as `#[no_mangle] pub extern "C" fn`, and emit safe ptr+len wrappers for `&[u8]` exports.
     for f in exports {
-        let needle = format!("pub fn {}(", f.name);
-        let repl = format!("#[no_mangle]\npub extern \"C\" fn {}(", f.name);
-        rs = rs.replace(&needle, &repl);
+        let has_slice = f.params.iter().any(|p| p.ty.is_byte_slice());
+        if !has_slice {
+            let needle = format!("pub fn {}(", f.name);
+            let repl = format!("#[no_mangle]\npub extern \"C\" fn {}(", f.name);
+            rs = rs.replace(&needle, &repl);
+        } else {
+            let mut w_params = Vec::new();
+            let mut w_body = String::new();
+            let mut call_args = Vec::new();
+            for p in &f.params {
+                if p.ty.is_byte_slice() {
+                    w_params.push(format!("{}_ptr: *const u8", p.name));
+                    w_params.push(format!("{}_len: usize", p.name));
+                    w_body.push_str(&format!(
+                        "    let {}_s: &[u8] = if {}_len == 0 || {}_ptr.is_null() {{ &[] }} else {{ unsafe {{ std::slice::from_raw_parts({}_ptr, {}_len) }} }};\n",
+                        p.name, p.name, p.name, p.name, p.name
+                    ));
+                    call_args.push(format!("{}_s", p.name));
+                } else {
+                    w_params.push(format!("{}: {}", p.name, crate::backend_expr::rust_type(&p.ty)));
+                    call_args.push(p.name.clone());
+                }
+            }
+            let ret = if f.ret_type == Type::Unit {
+                String::new()
+            } else {
+                format!(" -> {}", crate::backend_expr::rust_type(&f.ret_type))
+            };
+            rs.push_str(&format!(
+                "\n#[no_mangle]\npub extern \"C\" fn __fang_ffi_{}({}){} {{\n{}    {}({})\n}}\n",
+                f.name,
+                w_params.join(", "),
+                ret,
+                w_body,
+                f.name,
+                call_args.join(", ")
+            ));
+        }
     }
 
     let tmp_rs = std::env::temp_dir().join(format!("fang_py_{}_{}.rs", stem, std::process::id()));
@@ -230,21 +282,39 @@ fn emit_python_bindings(
         lib_name
     );
     for f in exports {
-        let argtypes: Vec<&str> = f.params.iter().map(|p| ctypes_type(&p.ty)).collect();
+        let has_slice = f.params.iter().any(|p| p.ty.is_byte_slice());
+        let sym = if has_slice {
+            format!("__fang_ffi_{}", f.name)
+        } else {
+            f.name.clone()
+        };
+        let mut argtypes = Vec::new();
+        let mut call_args = Vec::new();
+        for p in &f.params {
+            if p.ty.is_byte_slice() {
+                argtypes.push("ctypes.c_char_p");
+                argtypes.push("ctypes.c_size_t");
+                call_args.push(format!("bytes({})", p.name));
+                call_args.push(format!("len({})", p.name));
+            } else {
+                argtypes.push(ctypes_type(&p.ty));
+                call_args.push(p.name.clone());
+            }
+        }
         let ret = if f.ret_type == Type::Unit {
             "None"
         } else {
             ctypes_type(&f.ret_type)
         };
-        py.push_str(&format!("_LIB.{}.argtypes = [{}]\n", f.name, argtypes.join(", ")));
-        py.push_str(&format!("_LIB.{}.restype = {}\n", f.name, ret));
+        py.push_str(&format!("_LIB.{}.argtypes = [{}]\n", sym, argtypes.join(", ")));
+        py.push_str(&format!("_LIB.{}.restype = {}\n", sym, ret));
         let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
         py.push_str(&format!(
             "def {}({}):\n    return _LIB.{}({})\n\n",
             f.name,
             pnames.join(", "),
-            f.name,
-            pnames.join(", ")
+            sym,
+            call_args.join(", ")
         ));
     }
     fs::write(&py_path, py).map_err(|e| e.to_string())?;
@@ -338,38 +408,50 @@ fn emit_go_bindings(
 ) -> Result<Vec<PathBuf>, String> {
     let mut files = emit_c_bindings(checked, stem, out_dir, exports)?;
     let go_path = out_dir.join(format!("{}.go", stem));
+    let uses_slice = exports.iter().any(|f| f.params.iter().any(|p| p.ty.is_byte_slice()));
+    let unsafe_import = if uses_slice { "import \"unsafe\"\n\n" } else { "\n" };
     let mut go = format!(
         "// Auto-generated by `fang bindgen --lang go` (verified Fang cgo wrapper)\n\
          package fang\n\n\
-         /*\n#include \"{stem}.h\"\n*/\nimport \"C\"\n\n",
-        stem = stem
+         /*\n#include \"{stem}.h\"\n*/\nimport \"C\"\n{u}",
+        stem = stem,
+        u = unsafe_import
     );
     for f in exports {
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .map(|p| format!("{} {}", p.name, go_type(&p.ty)))
-            .collect();
-        let args: Vec<String> = f
-            .params
-            .iter()
-            .map(|p| format!("C.{}({})", go_cgo_type(&p.ty), p.name))
-            .collect();
+        let mut params = Vec::new();
+        let mut args = Vec::new();
+        let mut preamble = String::new();
+        for p in &f.params {
+            if p.ty.is_byte_slice() {
+                params.push(format!("{} []byte", p.name));
+                preamble.push_str(&format!(
+                    "\tvar {}_ptr *C.uint8_t\n\tif len({}) > 0 {{\n\t\t{}_ptr = (*C.uint8_t)(unsafe.Pointer(&{}[0]))\n\t}}\n",
+                    p.name, p.name, p.name, p.name
+                ));
+                args.push(format!("{}_ptr", p.name));
+                args.push(format!("C.size_t(len({}))", p.name));
+            } else {
+                params.push(format!("{} {}", p.name, go_type(&p.ty)));
+                args.push(format!("C.{}({})", go_cgo_type(&p.ty), p.name));
+            }
+        }
         let gname = capitalize(&f.name);
         if f.ret_type == Type::Unit {
             go.push_str(&format!(
-                "func {}({}) {{\n\tC.{}({})\n}}\n\n",
+                "func {}({}) {{\n{}\tC.{}({})\n}}\n\n",
                 gname,
                 params.join(", "),
+                preamble,
                 f.name,
                 args.join(", ")
             ));
         } else {
             go.push_str(&format!(
-                "func {}({}) {} {{\n\treturn {}(C.{}({}))\n}}\n\n",
+                "func {}({}) {} {{\n{}\treturn {}(C.{}({}))\n}}\n\n",
                 gname,
                 params.join(", "),
                 go_type(&f.ret_type),
+                preamble,
                 go_type(&f.ret_type),
                 f.name,
                 args.join(", ")

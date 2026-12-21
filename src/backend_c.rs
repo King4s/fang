@@ -160,11 +160,15 @@ impl<'a> CEmitter<'a> {
         if f.name == "main" {
             return "int main(void)".into();
         }
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .map(|p| format!("{} {}", c_type(&p.ty), p.name))
-            .collect();
+        let mut params: Vec<String> = Vec::new();
+        for p in &f.params {
+            if p.ty.is_byte_slice() {
+                params.push(format!("const uint8_t* {}", p.name));
+                params.push(format!("size_t {}_len", p.name));
+            } else {
+                params.push(format!("{} {}", c_type(&p.ty), p.name));
+            }
+        }
         let plist = if params.is_empty() {
             "void".into()
         } else {
@@ -340,6 +344,10 @@ impl<'a> CEmitter<'a> {
                 format!("{}({})", callee, a.join(", "))
             }
             ExprKind::Index { base, index } => format!("{}[{}]", self.fmt_expr(base), self.fmt_expr(index)),
+            ExprKind::Len(base) => format!("{}_len", self.fmt_expr(base)),
+            ExprKind::MethodCall { receiver, method, .. } if method == "len" => {
+                format!("{}_len", self.fmt_expr(receiver))
+            }
             ExprKind::FieldAccess { base, field } => format!("{}.{}", self.fmt_expr(base), field),
             ExprKind::Cast { expr: inner, ty } => format!("(({})({}))", c_type(ty), self.fmt_expr(inner)),
             ExprKind::EnumLit { enum_name, variant, payload, .. } => {

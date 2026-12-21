@@ -219,6 +219,14 @@ impl Type {
         )
     }
 
+    pub fn is_byte_slice(&self) -> bool {
+        matches!(self, Type::Slice(inner) if **inner == Type::U8)
+    }
+
+    pub fn is_bindgen_param(&self) -> bool {
+        self.is_ffi_safe() || self.is_byte_slice()
+    }
+
     pub fn from_name(name: &str) -> Option<Type> {
         match name {
             "i64" => Some(Type::I64),
