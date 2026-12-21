@@ -403,11 +403,16 @@ impl<'a> VcGen<'a> {
             ExprKind::StructLit { name, fields } => {
                 let sym = Term::Var(self.fresh_name(name));
                 for (fname, fexpr) in fields {
+                    let fty = self.checked.expr_type(fexpr).clone();
                     let val = self.eval_term(fexpr, check_runtime);
-                    self.seq_facts.push(Formula::Eq(
-                        Term::Field(Box::new(sym.clone()), fname.clone()),
-                        val,
-                    ));
+                    let fld_t = Term::Field(Box::new(sym.clone()), fname.clone());
+                    self.seq_facts.push(Formula::Eq(fld_t.clone(), val.clone()));
+                    if fty.is_seq() {
+                        self.seq_facts.push(Formula::Eq(
+                            Term::Len(Box::new(fld_t)),
+                            Term::Len(Box::new(val)),
+                        ));
+                    }
                 }
                 SymVal::Int(sym)
             }
