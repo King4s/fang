@@ -1,0 +1,160 @@
+import "std/math.fg";
+
+pub enum CalcResult {
+    Ok(i64),
+    ErrOverflow,
+    ErrDivZero,
+    ErrDomain,
+}
+
+#[total]
+pub fn safe_add(a: i64, b: i64) -> CalcResult {
+    if a > 1000000000000 || a < -1000000000000 || b > 1000000000000 || b < -1000000000000 {
+        return CalcResult::ErrOverflow;
+    }
+    CalcResult::Ok(a + b)
+}
+
+#[total]
+pub fn safe_sub(a: i64, b: i64) -> CalcResult {
+    if a > 1000000000000 || a < -1000000000000 || b > 1000000000000 || b < -1000000000000 {
+        return CalcResult::ErrOverflow;
+    }
+    CalcResult::Ok(a - b)
+}
+
+#[total]
+pub fn safe_mul(a: i64, b: i64) -> CalcResult {
+    if a > 1000000000 || a < -1000000000 || b > 1000000000 || b < -1000000000 {
+        return CalcResult::ErrOverflow;
+    }
+    CalcResult::Ok(a * b)
+}
+
+#[total]
+pub fn safe_div(a: i64, b: i64) -> CalcResult {
+    if b == 0 {
+        return CalcResult::ErrDivZero;
+    }
+    if a <= -9223372036854775807 && b == -1 {
+        return CalcResult::ErrOverflow;
+    }
+    CalcResult::Ok(a / b)
+}
+
+#[total]
+pub fn safe_mod(a: i64, b: i64) -> CalcResult {
+    if b == 0 {
+        return CalcResult::ErrDivZero;
+    }
+    if a <= -9223372036854775807 && b == -1 {
+        return CalcResult::ErrOverflow;
+    }
+    CalcResult::Ok(a % b)
+}
+
+#[total]
+pub fn safe_pow(base: i64, exp: i64) -> CalcResult {
+    if exp < 0 {
+        return CalcResult::ErrDomain;
+    }
+    if exp > 62 || base > 1000000 || base < -1000000 {
+        return CalcResult::ErrOverflow;
+    }
+    let mut acc: i64 = 1;
+    let mut i: i64 = 0;
+    while i < exp
+        invariant { 0 <= i && i <= exp && exp <= 62 }
+        decreases { exp - i }
+    {
+        if acc > 1000000000000 || acc < -1000000000000 {
+            return CalcResult::ErrOverflow;
+        }
+        acc = acc * base;
+        i = i + 1;
+    }
+    CalcResult::Ok(acc)
+}
+
+#[total]
+pub fn safe_isqrt(n: i64) -> CalcResult {
+    if n < 0 {
+        return CalcResult::ErrDomain;
+    }
+    if n > 1000000000000 {
+        return CalcResult::ErrOverflow;
+    }
+    if n == 0 {
+        return CalcResult::Ok(0);
+    }
+    let mut lo: i64 = 0;
+    let mut hi: i64 = 1000001;
+    if n <= 1000000 {
+        hi = n + 1;
+    }
+    while hi - lo > 1
+        invariant { 0 <= lo && lo < hi && hi <= 1000001 }
+        decreases { hi - lo }
+    {
+        let mid = lo + (hi - lo) / 2;
+        if mid <= 0 {
+            return CalcResult::ErrDomain;
+        }
+        if mid <= n / mid {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    CalcResult::Ok(lo)
+}
+
+#[total]
+pub fn safe_fact(n: i64) -> CalcResult {
+    if n < 0 {
+        return CalcResult::ErrDomain;
+    }
+    if n > 20 {
+        return CalcResult::ErrOverflow;
+    }
+    let mut acc: i64 = 1;
+    let mut i: i64 = 1;
+    while i <= n
+        invariant { 1 <= i && i <= n + 1 && n <= 20 }
+        decreases { n + 1 - i }
+    {
+        if acc > 450000000000000000 || acc < 0 {
+            return CalcResult::ErrOverflow;
+        }
+        assert { i >= 1 && i <= 20 };
+        acc = acc * i;
+        i = i + 1;
+    }
+    CalcResult::Ok(acc)
+}
+
+#[total]
+pub fn safe_gcd(a: i64, b: i64) -> CalcResult {
+    if a <= -9223372036854775807 || b <= -9223372036854775807 {
+        return CalcResult::ErrOverflow;
+    }
+    let mut x = abs_i64(a);
+    let mut y = abs_i64(b);
+    while y > 0
+        invariant { x >= 0 && y >= 0 }
+        decreases { y }
+    {
+        let t = x % y;
+        x = y;
+        y = t;
+    }
+    CalcResult::Ok(x)
+}
+
+#[total]
+pub fn safe_percent(val: i64, pct: i64) -> CalcResult {
+    if val > 1000000000000 || val < -1000000000000 || pct > 100000 || pct < -100000 {
+        return CalcResult::ErrOverflow;
+    }
+    CalcResult::Ok((val * pct) / 100)
+}

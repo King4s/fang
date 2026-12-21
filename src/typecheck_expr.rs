@@ -516,6 +516,27 @@ impl TypeChecker {
     }
 
     fn check_call(&mut self, callee: &str, args: &[Expr], span: Span) -> Type {
+        if callee == "read_i64" {
+            if self.in_spec {
+                self.errors.push(Diagnostic::error(
+                    "E0233",
+                    "runtime function 'read_i64' cannot be called inside contracts/specs",
+                    span,
+                ));
+            }
+            if !args.is_empty() {
+                self.errors.push(Diagnostic::error(
+                    "E0237",
+                    format!("function 'read_i64' expects 0 arguments, got {}", args.len()),
+                    span,
+                ));
+                for a in args {
+                    self.check_expr(a, None);
+                }
+            }
+            return Type::I64;
+        }
+
         if let Some(sp) = self.spec_map.get(callee).cloned() {
             if !self.in_spec {
                 self.errors.push(Diagnostic::error(

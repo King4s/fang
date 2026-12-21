@@ -255,6 +255,20 @@ impl<'a> RustEmitter<'a> {
         self.line("#![allow(unused_unsafe, dead_code, unused_variables, unused_mut, non_snake_case, unused_parens)]");
         self.out.push('\n');
 
+        if self.wasm_mode {
+            self.line("fn __fang_read_i64() -> i64 { 0 }\n");
+        } else {
+            self.line("fn __fang_read_i64() -> i64 {");
+            self.indent += 1;
+            self.line("use std::io::{self, Write};");
+            self.line("let _ = io::stdout().flush();");
+            self.line("let mut buf = String::new();");
+            self.line("if io::stdin().read_line(&mut buf).is_err() { return 0; }");
+            self.line("buf.trim().parse::<i64>().unwrap_or(0)");
+            self.indent -= 1;
+            self.line("}\n");
+        }
+
         for s in &self.checked.program.structs {
             self.emit_struct(s);
         }

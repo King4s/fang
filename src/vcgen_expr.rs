@@ -483,6 +483,10 @@ impl<'a> VcGen<'a> {
         span: Span,
         check_runtime: bool,
     ) -> SymVal {
+        if callee == "read_i64" {
+            return self.fresh_sym("stdin", &Type::I64);
+        }
+
         if let Some(sp) = self.checked.spec_map.get(callee).cloned() {
             let arg_vals: Vec<SymVal> = args.iter().map(|a| self.eval_expr(a, false)).collect();
             if self.spec_depth > 8 {

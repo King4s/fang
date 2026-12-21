@@ -1,0 +1,61 @@
+import "ops.fg";
+
+pub struct CalcMemory {
+    last: i64,
+    count: i64,
+    history_len: usize,
+}
+
+#[total]
+pub fn stats_min(buf: &[i64], count: usize) -> i64
+    requires { count > 0 && count <= buf.len() }
+{
+    let mut m = buf[0];
+    for i in 1..count {
+        if buf[i] < m {
+            m = buf[i];
+        }
+    }
+    m
+}
+
+#[total]
+pub fn stats_max(buf: &[i64], count: usize) -> i64
+    requires { count > 0 && count <= buf.len() }
+{
+    let mut m = buf[0];
+    for i in 1..count {
+        if buf[i] > m {
+            m = buf[i];
+        }
+    }
+    m
+}
+
+#[total]
+pub fn stats_sum(buf: &[i64], count: usize) -> CalcResult
+    requires { count <= buf.len() }
+{
+    let mut acc: i64 = 0;
+    for i in 0..count {
+        let v = buf[i];
+        if acc > 1000000000000 || acc < -1000000000000 || v > 1000000000000 || v < -1000000000000 {
+            return CalcResult::ErrOverflow;
+        }
+        acc = acc + v;
+    }
+    CalcResult::Ok(acc)
+}
+
+#[total]
+pub fn stats_avg(buf: &[i64], count: usize) -> CalcResult
+    requires { count > 0 && count <= buf.len() && count <= 16 }
+{
+    let s = stats_sum(buf, count);
+    match s {
+        CalcResult::Ok(total) => safe_div(total, count as i64),
+        CalcResult::ErrOverflow => CalcResult::ErrOverflow,
+        CalcResult::ErrDivZero => CalcResult::ErrDivZero,
+        CalcResult::ErrDomain => CalcResult::ErrDomain,
+    }
+}

@@ -97,6 +97,9 @@ impl<'a> RustEmitter<'a> {
             }
             ExprKind::Forall { .. } => "true".into(),
             ExprKind::Call { callee, args } => {
+                if callee == "read_i64" {
+                    return "__fang_read_i64()".into();
+                }
                 let mut formatted = Vec::new();
                 let fn_def = self.checked.fn_map.get(callee);
                 for (i, a) in args.iter().enumerate() {

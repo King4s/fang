@@ -387,6 +387,9 @@ impl<'a> Interp<'a> {
                 }
             }
             ExprKind::Call { callee, args } => {
+                if callee == "read_i64" {
+                    return Ok(Value::Int(0));
+                }
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
                     vals.push(self.eval_expr(a, env)?);

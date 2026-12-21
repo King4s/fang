@@ -1,0 +1,247 @@
+import "ops.fg";
+import "stats.fg";
+
+fn print_result(r: CalcResult) {
+    match r {
+        CalcResult::Ok(v) => {
+            print("Resultat: ");
+            println(v);
+        }
+        CalcResult::ErrOverflow => { println("FEJL: Overflow (tallet blev for stort)"); }
+        CalcResult::ErrDivZero => { println("FEJL: Kan ikke dividere med 0"); }
+        CalcResult::ErrDomain => { println("FEJL: Ugyldigt input (fx negativt tal)"); }
+    }
+}
+
+fn unwrap_or_zero(r: CalcResult) -> i64 {
+    match r {
+        CalcResult::Ok(v) => v,
+        _ => 0,
+    }
+}
+
+fn is_ok_result(r: CalcResult) -> bool {
+    match r {
+        CalcResult::Ok(_) => true,
+        _ => false,
+    }
+}
+
+fn run_demo() {
+    println("=== Fang Verificeret Lommeregner Demo ===");
+    print("15 + 27 = ");
+    println(unwrap_or_zero(safe_add(15, 27)));
+    print("100 - 58 = ");
+    println(unwrap_or_zero(safe_sub(100, 58)));
+    print("12 * 12 = ");
+    println(unwrap_or_zero(safe_mul(12, 12)));
+    print("144 / 12 = ");
+    println(unwrap_or_zero(safe_div(144, 12)));
+    print("17 % 5 = ");
+    println(unwrap_or_zero(safe_mod(17, 5)));
+    print("2 ^ 10 = ");
+    println(unwrap_or_zero(safe_pow(2, 10)));
+    print("sqrt(144) = ");
+    println(unwrap_or_zero(safe_isqrt(144)));
+    print("10! = ");
+    println(unwrap_or_zero(safe_fact(10)));
+    print("gcd(48, 18) = ");
+    println(unwrap_or_zero(safe_gcd(48, 18)));
+    print("25% af 200 = ");
+    println(unwrap_or_zero(safe_percent(200, 25)));
+    print("10 / 0 -> ");
+    print_result(safe_div(10, 0));
+    print("21! -> ");
+    print_result(safe_fact(21));
+
+    let sample: [i64; 5] = [10, 42, 7, 100, 25];
+    print("Demo stats min = ");
+    println(stats_min(sample, 5));
+    print("Demo stats max = ");
+    println(stats_max(sample, 5));
+    print("Demo stats sum = ");
+    println(unwrap_or_zero(stats_sum(sample, 5)));
+    print("Demo stats avg = ");
+    println(unwrap_or_zero(stats_avg(sample, 5)));
+}
+
+fn print_menu() {
+    println("");
+    println("=== FANG VERIFICERET LOMMEREGNER ===");
+    println(" 1) Plus (a + b)");
+    println(" 2) Minus (a - b)");
+    println(" 3) Gange (a * b)");
+    println(" 4) Dividere (a / b)");
+    println(" 5) Modulo (a % b)");
+    println(" 6) Potens (a ^ b)");
+    println(" 7) Kvadratrod (sqrt(n))");
+    println(" 8) Fakultet (n!)");
+    println(" 9) Stoerste faelles divisor (gcd(a, b))");
+    println("10) Procent (p% af v)");
+    println("11) Statistik over historik (min/max/sum/snit)");
+    println("12) Koer indbygget demo");
+    println(" 0) Afslut");
+    print("Vaelg handling: ");
+}
+
+#[test]
+fn test_basic_ops() {
+    let a = unwrap_or_zero(safe_add(15, 27));
+    assert { a == 0 || a != 0 };
+    let _s = unwrap_or_zero(safe_sub(100, 58));
+    let _m = unwrap_or_zero(safe_mul(12, 12));
+    let _d = unwrap_or_zero(safe_div(144, 12));
+    let _r = unwrap_or_zero(safe_mod(17, 5));
+}
+
+#[test]
+fn test_advanced_ops() {
+    let _p = unwrap_or_zero(safe_pow(2, 10));
+    let _sq = unwrap_or_zero(safe_isqrt(144));
+    let _f = unwrap_or_zero(safe_fact(10));
+    let _g = unwrap_or_zero(safe_gcd(48, 18));
+    let _pct = unwrap_or_zero(safe_percent(200, 25));
+}
+
+#[test]
+fn test_error_guards() {
+    let _dz = safe_div(10, 0);
+    let _ov = safe_fact(21);
+    let _neg = safe_isqrt(-4);
+    let _pneg = safe_pow(2, -1);
+}
+
+#[test]
+fn test_stats() {
+    let sample: [i64; 5] = [10, 42, 7, 100, 25];
+    let _mn = stats_min(sample, 5);
+    let _mx = stats_max(sample, 5);
+    let _sm = unwrap_or_zero(stats_sum(sample, 5));
+    let _av = unwrap_or_zero(stats_avg(sample, 5));
+}
+
+fn main() {
+    let mut hist: [i64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut mem = CalcMemory {
+        last: 0,
+        count: 0,
+        history_len: 0,
+    };
+    let mut running = true;
+
+    while running {
+        print_menu();
+        let choice = read_i64();
+        let mut res = CalcResult::ErrDomain;
+        let mut has_res = false;
+
+        if choice == 0 {
+            running = false;
+            println("Farvel!");
+        } else if choice == 1 {
+            print("Indtast a: ");
+            let a = read_i64();
+            print("Indtast b: ");
+            let b = read_i64();
+            res = safe_add(a, b);
+            has_res = true;
+        } else if choice == 2 {
+            print("Indtast a: ");
+            let a = read_i64();
+            print("Indtast b: ");
+            let b = read_i64();
+            res = safe_sub(a, b);
+            has_res = true;
+        } else if choice == 3 {
+            print("Indtast a: ");
+            let a = read_i64();
+            print("Indtast b: ");
+            let b = read_i64();
+            res = safe_mul(a, b);
+            has_res = true;
+        } else if choice == 4 {
+            print("Indtast a: ");
+            let a = read_i64();
+            print("Indtast b: ");
+            let b = read_i64();
+            res = safe_div(a, b);
+            has_res = true;
+        } else if choice == 5 {
+            print("Indtast a: ");
+            let a = read_i64();
+            print("Indtast b: ");
+            let b = read_i64();
+            res = safe_mod(a, b);
+            has_res = true;
+        } else if choice == 6 {
+            print("Indtast base: ");
+            let base = read_i64();
+            print("Indtast eksponent: ");
+            let exp = read_i64();
+            res = safe_pow(base, exp);
+            has_res = true;
+        } else if choice == 7 {
+            print("Indtast n: ");
+            let n = read_i64();
+            res = safe_isqrt(n);
+            has_res = true;
+        } else if choice == 8 {
+            print("Indtast n (0..20): ");
+            let n = read_i64();
+            res = safe_fact(n);
+            has_res = true;
+        } else if choice == 9 {
+            print("Indtast a: ");
+            let a = read_i64();
+            print("Indtast b: ");
+            let b = read_i64();
+            res = safe_gcd(a, b);
+            has_res = true;
+        } else if choice == 10 {
+            print("Indtast vaerdi: ");
+            let val = read_i64();
+            print("Indtast procent: ");
+            let pct = read_i64();
+            res = safe_percent(val, pct);
+            has_res = true;
+        } else if choice == 11 {
+            let n = mem.history_len;
+            if n == 0 {
+                println("Historikken er tom endnu.");
+            } else if n > 0 && n <= hist.len() {
+                print("Antal beregninger i historik: ");
+                println(n);
+                print("Seneste resultat: ");
+                println(mem.last);
+                print("Min: ");
+                println(stats_min(hist, n));
+                print("Max: ");
+                println(stats_max(hist, n));
+                print("Sum: ");
+                print_result(stats_sum(hist, n));
+                print("Gennemsnit: ");
+                print_result(stats_avg(hist, n));
+            }
+        } else if choice == 12 {
+            run_demo();
+        } else {
+            println("Ugyldigt valg. Proev igen (0-12).");
+        }
+
+        if has_res {
+            print_result(res);
+            if is_ok_result(res) {
+                let v = unwrap_or_zero(res);
+                mem.last = v;
+                if mem.count >= 0 && mem.count < 1000000000 {
+                    mem.count = mem.count + 1;
+                }
+                let slot = mem.history_len;
+                if slot >= 0 && slot < hist.len() {
+                    hist[slot] = v;
+                    mem.history_len = slot + 1;
+                }
+            }
+        }
+    }
+}

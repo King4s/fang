@@ -1,0 +1,7 @@
+[package]
+name = "fang-calculator"
+version = "1.0.0"
+entry = "src/main.fg"
+
+[verify]
+solver = "builtin"
