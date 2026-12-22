@@ -36,6 +36,7 @@ fn main() {
 }
 
 fn run_cli(args: &[String]) -> i32 {
+    fang::update::cleanup_stale_old_binary();
     match args[0].as_str() {
         "check" => cmd_check(&args[1..]),
         "repair" => cli_ai::cmd_repair(&args[1..]),
@@ -52,6 +53,7 @@ fn run_cli(args: &[String]) -> i32 {
         "lsp" => cli_cmd::cmd_lsp(),
         "mcp" => cli_cmd::cmd_mcp(),
         "bindgen" => cli_cmd::cmd_bindgen(&args[1..]),
+        "update" => cli_cmd::cmd_update(&args[1..]),
         "doctor" => cli_cmd::cmd_doctor(),
         "agent-setup" => cli_cmd::cmd_agent_setup(&args[1..]),
         "init" => cli_cmd::cmd_init(&args[1..]),

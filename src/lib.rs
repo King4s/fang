@@ -33,6 +33,7 @@ pub mod stdlib;
 pub mod typecheck;
 mod typecheck_expr;
 mod typecheck_resolve;
+pub mod update;
 pub mod vcgen;
 mod vcgen_call;
 mod vcgen_expr;

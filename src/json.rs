@@ -167,8 +167,32 @@ impl<'a> JsonParser<'a> {
         while matches!(self.peek(), Some(b'0'..=b'9')) {
             self.pos += 1;
         }
+        let mut is_float = false;
+        if self.peek() == Some(b'.') {
+            is_float = true;
+            self.pos += 1;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
         let s = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| "invalid utf-8 in number".to_string())?;
+        if is_float {
+            let f = s
+                .parse::<f64>()
+                .map_err(|_| format!("invalid number '{}'", s))?;
+            return Ok(JsonValue::Int(f as i64));
+        }
         let n = s
             .parse::<i64>()
             .map_err(|_| format!("invalid integer '{}'", s))?;
@@ -179,19 +203,24 @@ impl<'a> JsonParser<'a> {
         if self.next() != Some(b'"') {
             return Err("expected '\"'".into());
         }
-        let mut s = String::new();
+        let mut buf: Vec<u8> = Vec::new();
         while let Some(b) = self.next() {
             match b {
-                b'"' => return Ok(s),
+                b'"' => {
+                    return String::from_utf8(buf)
+                        .map_err(|_| "invalid utf-8 in JSON string".into());
+                }
                 b'\\' => {
                     let esc = self.next().ok_or("unterminated escape")?;
                     match esc {
-                        b'"' => s.push('"'),
-                        b'\\' => s.push('\\'),
-                        b'/' => s.push('/'),
-                        b'n' => s.push('\n'),
-                        b'r' => s.push('\r'),
-                        b't' => s.push('\t'),
+                        b'"' => buf.push(b'"'),
+                        b'\\' => buf.push(b'\\'),
+                        b'/' => buf.push(b'/'),
+                        b'b' => buf.push(0x08),
+                        b'f' => buf.push(0x0c),
+                        b'n' => buf.push(b'\n'),
+                        b'r' => buf.push(b'\r'),
+                        b't' => buf.push(b'\t'),
                         b'u' => {
                             if self.pos + 4 > self.bytes.len() {
                                 return Err("short \\u escape".into());
@@ -201,14 +230,15 @@ impl<'a> JsonParser<'a> {
                             let code = u32::from_str_radix(hex, 16)
                                 .map_err(|_| "invalid \\u hex")?;
                             if let Some(ch) = char::from_u32(code) {
-                                s.push(ch);
+                                let mut enc = [0u8; 4];
+                                buf.extend_from_slice(ch.encode_utf8(&mut enc).as_bytes());
                             }
                             self.pos += 4;
                         }
                         other => return Err(format!("unknown JSON escape '\\{}'", other as char)),
                     }
                 }
-                other => s.push(other as char),
+                other => buf.push(other),
             }
         }
         Err("unterminated JSON string".into())

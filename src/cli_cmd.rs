@@ -35,6 +35,9 @@ USAGE:
                                [--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
     fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
     fang bindgen     <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>]
+    fang update      [--check] [--yes] [--force] [--repo <owner/name>] [--format text|json]
+                     [--install-notifier [--interval-mins <n>]] [--uninstall-notifier]
+                     [--notify-now | --test-notify]
     fang lsp                   Start headless stdio Language Server
     fang mcp                   Start built-in stdio MCP server (13 tools for any AI)
     fang doctor                Check local toolchain (rustc, wasm32, z3, gcc/clang)
@@ -523,4 +526,163 @@ pub fn cmd_targets() -> i32 {
         }
     }
     0
+}
+
+fn emit_update_err(json_mode: bool, msg: &str) -> i32 {
+    if json_mode {
+        let j = JsonValue::obj(vec![("ok", JsonValue::Bool(false)), ("error", JsonValue::Str(msg.into()))]);
+        println!("{}", j.to_json());
+    } else {
+        eprintln!("error: {}", msg);
+    }
+    1
+}
+
+fn emit_update_ok_msg(json_mode: bool, msg: String) -> i32 {
+    if json_mode {
+        let j = JsonValue::obj(vec![("ok", JsonValue::Bool(true)), ("message", JsonValue::Str(msg))]);
+        println!("{}", j.to_json());
+    } else {
+        println!("{}", msg);
+    }
+    0
+}
+
+pub fn cmd_update(args: &[String]) -> i32 {
+    use std::io::{self, Write};
+    use fang::update::{
+        check_for_update, install_release, install_windows_notifier, run_windows_notifier_now,
+        uninstall_windows_notifier, DEFAULT_REPO,
+    };
+
+    let (mut check_only, mut yes, mut force, mut json_mode) = (false, false, false, false);
+    let (mut install_notifier, mut uninstall_notifier) = (false, false);
+    let (mut notify_now, mut test_notify) = (false, false);
+    let mut interval_mins: u32 = 60;
+    let mut repo = std::env::var("FANG_UPDATE_REPO")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_REPO.to_string());
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--check" => check_only = true,
+            "--yes" | "-y" => yes = true,
+            "--force" => force = true,
+            "--install-notifier" => install_notifier = true,
+            "--uninstall-notifier" => uninstall_notifier = true,
+            "--notify-now" => notify_now = true,
+            "--test-notify" => test_notify = true,
+            "--interval-mins" => {
+                i += 1;
+                let Some(val) = args.get(i) else { return emit_update_err(json_mode, "--interval-mins requires a number"); };
+                match val.parse::<u32>() {
+                    Ok(n) => interval_mins = n,
+                    Err(_) => return emit_update_err(json_mode, "invalid --interval-mins value"),
+                }
+            }
+            "--repo" => {
+                i += 1;
+                let Some(val) = args.get(i) else { return emit_update_err(json_mode, "--repo requires <owner/name>"); };
+                repo = val.clone();
+            }
+            "--format" => {
+                i += 1;
+                let Some(val) = args.get(i) else { return emit_update_err(json_mode, "--format requires text or json"); };
+                match parse_format(val) {
+                    Ok(j) => json_mode = j,
+                    Err(e) => return emit_update_err(json_mode, &e),
+                }
+            }
+            other => return emit_update_err(json_mode, &format!("unknown flag '{}'", other)),
+        }
+        i += 1;
+    }
+
+    let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fang"));
+    if uninstall_notifier {
+        return match uninstall_windows_notifier() {
+            Ok(msg) => emit_update_ok_msg(json_mode, msg),
+            Err(e) => emit_update_err(json_mode, &e),
+        };
+    }
+    if install_notifier {
+        return match install_windows_notifier(interval_mins, &current_exe) {
+            Ok(msg) => emit_update_ok_msg(json_mode, msg),
+            Err(e) => emit_update_err(json_mode, &e),
+        };
+    }
+    if notify_now || test_notify {
+        return match run_windows_notifier_now(test_notify, &current_exe) {
+            Ok(()) => {
+                let tag = if test_notify { " (test popup)" } else { "" };
+                emit_update_ok_msg(json_mode, format!("Launched Fang update notifier{}.", tag))
+            }
+            Err(e) => emit_update_err(json_mode, &e),
+        };
+    }
+
+    let check = match check_for_update(VERSION, &repo) {
+        Ok(c) => c,
+        Err(e) => return emit_update_err(json_mode, &e),
+    };
+    if check_only {
+        if json_mode {
+            println!("{}", check.to_json().to_json());
+        } else {
+            println!("Current version: {}\nLatest release:  {}", check.current_version, check.latest_version);
+            if check.update_available {
+                println!("Update available! Asset '{}' ready: {}", check.asset_name, if check.asset_available { "yes" } else { "no" });
+                if !check.release_url.is_empty() { println!("Release notes:   {}", check.release_url); }
+            } else {
+                println!("Fang is up to date.");
+            }
+        }
+        return 0;
+    }
+    if !check.update_available && !force {
+        if json_mode {
+            println!("{}", JsonValue::obj(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("updated", JsonValue::Bool(false)),
+                ("current_version", JsonValue::Str(check.current_version)),
+                ("latest_version", JsonValue::Str(check.latest_version)),
+                ("message", JsonValue::Str("already up to date".into())),
+            ]).to_json());
+        } else {
+            println!("Fang {} is already up to date.", check.current_version);
+        }
+        return 0;
+    }
+    if !check.asset_available {
+        return emit_update_err(json_mode, &format!("no verified release asset '{}' found for {}", check.asset_name, check.latest_version));
+    }
+    if !yes {
+        if json_mode {
+            return emit_update_err(json_mode, "interactive confirmation required; pass --yes with --format json");
+        }
+        print!("Update Fang from {} to {}? [y/N]: ", check.current_version, check.latest_version);
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).is_err()
+            || !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes" | "j" | "ja")
+        {
+            println!("Update cancelled.");
+            return 0;
+        }
+    }
+    match install_release(&check, &current_exe) {
+        Ok(res) => {
+            if json_mode {
+                println!("{}", res.to_json().to_json());
+            } else {
+                println!("Updated Fang from {} to {} ({})", res.previous_version, res.new_version, res.binary_path);
+                println!("SHA-256 verified: {}", res.sha256);
+                for s in &res.synced_skills { println!("Synced SKILL.md: {}", s); }
+            }
+            0
+        }
+        Err(e) => emit_update_err(json_mode, &e),
+    }
 }

@@ -21,6 +21,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang test [file.fg] --format json`
 - `fang explain [file.fg] --format json`
 - `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>`
+- `fang update [--check] [--yes] [--install-notifier [--interval-mins <n>]] [--uninstall-notifier] [--test-notify]`
 - `fang build <file.fg> --backend c --emit-c`
 - `fang doctor`
 - `fang lsp` (headless stdio LSP server)

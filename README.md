@@ -140,6 +140,18 @@ fang test examples\v1_showcase.fg
 fang eval --format json
 ```
 
+### Automatic Updates & Popup Notifier
+
+Fang includes a zero-dependency self-updater that verifies GitHub Release `.sha256` checksums, safely replaces the binary (keeping `.old` rollback on Windows), and syncs `SKILL.md` for Antigravity/Hermes when installed:
+
+```powershell
+fang update --check                     # check GitHub Releases for a newer version
+fang update                             # interactive prompt to update
+fang update --install-notifier          # Windows Scheduled Task popup (every 60 min, no admin)
+fang update --test-notify               # preview the popup dialog right now
+fang update --uninstall-notifier        # remove the scheduled popup notifier
+```
+
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) — module pipeline from lexer to prover, backends, and MCP
