@@ -509,4 +509,38 @@ pub fn crc8_slice(buf: &[u8]) -> u8
     }
     crc
 }
+
+#[total]
+pub fn crc32_ieee_step(crc: u32, b: u8) -> u32 {
+    let mut c: u32 = crc ^ (b as u32);
+    let mut j: usize = 0;
+    while j < 8
+        invariant { j <= 8 }
+        decreases { 8 - j }
+    {
+        if (c & 1) != 0 {
+            c = (c >> 1) ^ 0xEDB88320;
+        } else {
+            c = c >> 1;
+        }
+        j = j + 1;
+    }
+    c
+}
+
+#[total]
+pub fn crc32_ieee(buf: &[u8]) -> u32
+    requires { buf.len() <= 65536 }
+{
+    let mut crc: u32 = 0xFFFFFFFF;
+    let mut i: usize = 0;
+    while i < buf.len()
+        invariant { i <= buf.len() && buf.len() <= 65536 }
+        decreases { buf.len() - i }
+    {
+        crc = crc32_ieee_step(crc, buf[i]);
+        i = i + 1;
+    }
+    crc ^ 0xFFFFFFFF
+}
 "#;

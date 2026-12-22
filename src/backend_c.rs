@@ -109,6 +109,11 @@ impl<'a> CEmitter<'a> {
                     self.line(&format!("static const {} {}[{}] = {{{}}};", c_type(elem), c.name, n, vals.join(", ")));
                     continue;
                 }
+                if let ExprKind::ByteStr(bytes) = &c.value.kind {
+                    let vals: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
+                    self.line(&format!("static const {} {}[{}] = {{{}}};", c_type(elem), c.name, n, vals.join(", ")));
+                    continue;
+                }
             }
             self.line(&format!("static const {} {} = {};", c_type(&c.ty), c.name, self.fmt_expr(&c.value)));
         }
@@ -249,6 +254,11 @@ impl<'a> CEmitter<'a> {
                         self.line(&format!("{} {}[{}] = {{{}}};", c_type(elem), name, n, vals.join(", ")));
                         return;
                     }
+                    if let ExprKind::ByteStr(bytes) = &value.kind {
+                        let vals: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
+                        self.line(&format!("{} {}[{}] = {{{}}};", c_type(elem), name, n, vals.join(", ")));
+                        return;
+                    }
                 }
                 self.line(&format!("{} {} = {};", c_type(t), name, self.fmt_expr(value)));
             }
@@ -315,6 +325,7 @@ impl<'a> CEmitter<'a> {
             ExprKind::BoolLit(b) => b.to_string(),
             ExprKind::StrLit(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
             ExprKind::Var(n) => n.clone(),
+            ExprKind::Ref { expr: inner, .. } => self.fmt_expr(inner),
             ExprKind::Unary(UnOp::Neg, a) => format!("(-({}))", self.fmt_expr(a)),
             ExprKind::Unary(UnOp::Not, a) => format!("(!({}))", self.fmt_expr(a)),
             ExprKind::Binary(op, a, b) => {

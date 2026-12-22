@@ -60,6 +60,7 @@ fn resolve_expr_types(expr: &mut Expr, enums: &HashSet<String>) {
         ExprKind::Unary(_, a)
         | ExprKind::Len(a)
         | ExprKind::Try(a)
+        | ExprKind::Ref { expr: a, .. }
         | ExprKind::FieldAccess { base: a, .. } => {
             resolve_expr_types(a, enums);
         }
@@ -372,6 +373,39 @@ pub(crate) fn check_builtin_call(
                 tc.errors.push(Diagnostic::error("E0237", "fs_write expects 2 args (path, data)", span));
             }
             Some(Type::Bool)
+        }
+        "test_assert" => {
+            check_not_spec(tc);
+            if args.len() != 1 {
+                tc.errors.push(Diagnostic::error("E0237", format!("test_assert/assert! expects 1 bool arg, got {}", args.len()), span));
+            } else {
+                let t = tc.check_expr(&args[0], Some(&Type::Bool));
+                tc.expect_type(&t, &Type::Bool, args[0].span, "assert! argument");
+            }
+            Some(Type::Unit)
+        }
+        "assert_eq" => {
+            check_not_spec(tc);
+            if args.len() != 2 {
+                tc.errors.push(Diagnostic::error("E0237", format!("assert_eq! expects 2 args, got {}", args.len()), span));
+            } else {
+                let lt = tc.check_expr(&args[0], None);
+                let rt = tc.check_expr(&args[1], Some(&lt));
+                let lt = if matches!(args[0].kind, ExprKind::IntLit(_)) && rt.is_int() {
+                    tc.expr_types.insert(args[0].id, rt.clone());
+                    rt.clone()
+                } else {
+                    lt
+                };
+                if lt != rt {
+                    tc.errors.push(Diagnostic::error(
+                        "E0238",
+                        format!("assert_eq! operands have different types: {} vs {}", lt, rt),
+                        span,
+                    ));
+                }
+            }
+            Some(Type::Unit)
         }
         _ => None,
     }

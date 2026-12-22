@@ -145,7 +145,11 @@ impl<'a> BorrowChecker<'a> {
                     let is_owned_param = param_ty.is_some_and(|t| t.is_owned_move());
 
                     if is_mut_slice {
-                        if let ExprKind::Var(v) = &a.kind {
+                        let target = match &a.kind {
+                            ExprKind::Ref { expr, .. } => &expr.kind,
+                            other => other,
+                        };
+                        if let ExprKind::Var(v) = target {
                             if !mut_borrowed.insert(v.clone()) {
                                 self.errors.push(Diagnostic::error(
                                     "E0261",
@@ -176,6 +180,7 @@ impl<'a> BorrowChecker<'a> {
             ExprKind::Unary(_, a)
             | ExprKind::Len(a)
             | ExprKind::Try(a)
+            | ExprKind::Ref { expr: a, .. }
             | ExprKind::Cast { expr: a, .. }
             | ExprKind::FieldAccess { base: a, .. } => {
                 self.check_expr(a, false);

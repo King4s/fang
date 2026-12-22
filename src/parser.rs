@@ -625,6 +625,22 @@ impl Parser {
 
     fn parse_assert(&mut self) -> Result<Stmt, Diagnostic> {
         let start = self.expect(TokenKind::Assert, "'assert'")?;
+        if matches!(self.peek_kind(), TokenKind::Bang | TokenKind::LParen) {
+            self.eat(&TokenKind::Bang);
+            self.expect(TokenKind::LParen, "'('")?;
+            let expr = self.parse_expr_with_struct(true)?;
+            self.expect(TokenKind::RParen, "')'")?;
+            self.expect(TokenKind::Semi, "';'")?;
+            let call = crate::ast::Expr {
+                id: self.fresh_id(),
+                kind: ExprKind::Call {
+                    callee: "test_assert".into(),
+                    args: vec![expr],
+                },
+                span: start.span,
+            };
+            return Ok(Stmt::Expr(call));
+        }
         self.expect(TokenKind::LBrace, "'{'")?;
         let expr = self.parse_expr_with_struct(true)?;
         self.expect(TokenKind::RBrace, "'}'")?;

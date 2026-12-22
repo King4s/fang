@@ -15,6 +15,21 @@ impl<'a> RustEmitter<'a> {
             ExprKind::FloatLit(s) => format!("{}_f64", s),
             ExprKind::BoolLit(b) => b.to_string(),
             ExprKind::StrLit(s) => format!("\"{}\"", escape_rust_str(s)),
+            ExprKind::ByteStr(bytes) => {
+                if bytes.is_empty() {
+                    "[0u8; 0]".into()
+                } else {
+                    let s: Vec<String> = bytes.iter().map(|b| format!("{}u8", b)).collect();
+                    format!("[{}]", s.join(", "))
+                }
+            }
+            ExprKind::Ref { mutable, expr: inner } => {
+                if *mutable {
+                    format!("&mut {}", self.fmt_expr(inner))
+                } else {
+                    format!("&{}", self.fmt_expr(inner))
+                }
+            }
             ExprKind::Var(name) => name.clone(),
             ExprKind::Result => "result".into(),
             ExprKind::Unary(op, inner) => match op {
@@ -122,6 +137,12 @@ impl<'a> RustEmitter<'a> {
                     }
                     "fs_write" if args.len() == 2 => {
                         return format!("__fang_fs_write(&({}), &({}))", self.fmt_expr(&args[0]), self.fmt_expr(&args[1]));
+                    }
+                    "test_assert" if args.len() == 1 => {
+                        return format!("assert!({})", self.fmt_expr(&args[0]));
+                    }
+                    "assert_eq" if args.len() == 2 => {
+                        return format!("assert_eq!({}, {})", self.fmt_expr(&args[0]), self.fmt_expr(&args[1]));
                     }
                     _ => {}
                 }
@@ -338,10 +359,17 @@ pub(crate) fn expr_uses_spec(expr: &Expr, checked: &CheckedProgram) -> bool {
         ExprKind::Call { callee, args } => {
             checked.spec_map.contains_key(callee) || args.iter().any(|a| expr_uses_spec(a, checked))
         }
-        ExprKind::Binary(_, a, b) => expr_uses_spec(a, checked) || expr_uses_spec(b, checked),
-        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::Cast { expr: a, .. } => {
-            expr_uses_spec(a, checked)
+        ExprKind::Binary(_, a, b) => {
+            let ta = checked.expr_type(a);
+            let tb = checked.expr_type(b);
+            (ta.is_int() && tb.is_int() && ta != tb)
+                || expr_uses_spec(a, checked)
+                || expr_uses_spec(b, checked)
         }
+        ExprKind::Unary(_, a)
+        | ExprKind::Len(a)
+        | ExprKind::Ref { expr: a, .. }
+        | ExprKind::Cast { expr: a, .. } => expr_uses_spec(a, checked),
         ExprKind::Index { base, index } => {
             expr_uses_spec(base, checked) || expr_uses_spec(index, checked)
         }

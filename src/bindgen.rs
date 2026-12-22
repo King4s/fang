@@ -163,13 +163,12 @@ fn emit_rust_bindings(
         }
         if let Some(rest) = trimmed.strip_prefix("fn ") {
             if test_names.iter().any(|tn| rest.starts_with(&format!("{}(", tn))) {
-                cleaned.push_str("#[cfg(test)]\n#[test]\n");
-            }
-            if !l.starts_with(' ') {
-                cleaned.push_str("#[allow(unused_unsafe, unused_parens)]\n");
+                cleaned.push_str("#[cfg(test)]\n#[test]\n#[allow(unused_unsafe, unused_parens, unused_variables, unused_assignments, unused_mut, dead_code)]\n");
+            } else if !l.starts_with(' ') {
+                cleaned.push_str("#[allow(unused_unsafe, unused_parens, unused_assignments, dead_code)]\n");
             }
         } else if !l.starts_with(' ') && trimmed.starts_with("pub fn ") {
-            cleaned.push_str("#[allow(unused_unsafe, unused_parens)]\n");
+            cleaned.push_str("#[allow(unused_unsafe, unused_parens, unused_assignments, dead_code)]\n");
         }
         cleaned.push_str(l);
         cleaned.push('\n');

@@ -6,6 +6,7 @@ pub enum TokenKind {
     Int(i128),
     Float(String),
     Str(String),
+    ByteStr(Vec<u8>),
     Ident(String),
 
     // Keywords
@@ -188,6 +189,112 @@ pub fn tokenize_with_file(source: &str, file_id: usize) -> Result<Vec<Token>, Di
 
         let start_line = line;
         let start_col = col;
+
+        // Byte-string literal b"..." and byte-char literal b'x'
+        if b == b'b' && matches!(bytes.get(pos + 1), Some(b'"') | Some(b'\'')) {
+            let quote = bytes[pos + 1];
+            pos += 2;
+            col += 2;
+            let mut out = Vec::new();
+            let mut closed = false;
+            while pos < len {
+                let cb = bytes[pos];
+                if cb == quote {
+                    pos += 1;
+                    col += 1;
+                    closed = true;
+                    break;
+                }
+                if cb == b'\n' {
+                    break;
+                }
+                if cb == b'\\' {
+                    pos += 1;
+                    col += 1;
+                    let esc = bytes.get(pos).copied().ok_or_else(|| {
+                        Diagnostic::error(
+                            "E0005",
+                            "unterminated escape sequence in byte literal",
+                            mk_span(start_line, start_col, out.len() + 2),
+                        )
+                    })?;
+                    let decoded = match esc {
+                        b'"' => b'"',
+                        b'\'' => b'\'',
+                        b'\\' => b'\\',
+                        b'n' => b'\n',
+                        b't' => b'\t',
+                        b'r' => b'\r',
+                        b'0' => 0,
+                        b'x' => {
+                            let h1 = bytes.get(pos + 1).copied();
+                            let h2 = bytes.get(pos + 2).copied();
+                            let hex_val = |c: u8| match c {
+                                b'0'..=b'9' => Some(c - b'0'),
+                                b'a'..=b'f' => Some(c - b'a' + 10),
+                                b'A'..=b'F' => Some(c - b'A' + 10),
+                                _ => None,
+                            };
+                            match (h1.and_then(hex_val), h2.and_then(hex_val)) {
+                                (Some(a), Some(c)) => {
+                                    pos += 2;
+                                    col += 2;
+                                    (a << 4) | c
+                                }
+                                _ => {
+                                    return Err(Diagnostic::error(
+                                        "E0006",
+                                        "invalid \\xHH escape in byte literal",
+                                        mk_span(line, col.saturating_sub(1), 4),
+                                    ));
+                                }
+                            }
+                        }
+                        other => {
+                            return Err(Diagnostic::error(
+                                "E0006",
+                                format!("unknown escape sequence '\\{}'", other as char),
+                                mk_span(line, col.saturating_sub(1), 2),
+                            ));
+                        }
+                    };
+                    out.push(decoded);
+                    pos += 1;
+                    col += 1;
+                } else {
+                    out.push(cb);
+                    pos += 1;
+                    col += 1;
+                }
+            }
+            if !closed {
+                return Err(Diagnostic::error(
+                    "E0005",
+                    "unterminated byte literal",
+                    mk_span(start_line, start_col, out.len() + 2),
+                ));
+            }
+            if quote == b'\'' {
+                if out.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "E0006",
+                        "byte char literal must contain exactly 1 byte",
+                        mk_span(start_line, start_col, out.len() + 3),
+                    ));
+                }
+                tokens.push(Token {
+                    kind: TokenKind::Int(out[0] as i128),
+                    span: mk_span(start_line, start_col, 4),
+                });
+            } else {
+                let span_len = out.len() + 3;
+                tokens.push(Token {
+                    kind: TokenKind::ByteStr(out),
+                    span: mk_span(start_line, start_col, span_len),
+                });
+            }
+            continue;
+        }
 
         // String literal "..."
         if b == b'"' {

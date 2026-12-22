@@ -46,6 +46,12 @@ impl<'a> VcGen<'a> {
                 }
                 return SymVal::Bool(Formula::Atom(self.fresh_name("io_ok")));
             }
+            "test_assert" | "assert_eq" => {
+                for a in args {
+                    let _ = self.eval_expr(a, check_runtime);
+                }
+                return SymVal::Int(Term::Int(0));
+            }
             _ => {}
         }
 
@@ -105,7 +111,11 @@ impl<'a> VcGen<'a> {
             // Havoc any &mut slice variable passed in, preserving its length
             for (p, a) in f.params.iter().zip(args.iter()) {
                 if matches!(p.ty, Type::MutSlice(_)) {
-                    if let ExprKind::Var(name) = &a.kind {
+                    let target = match &a.kind {
+                        ExprKind::Ref { expr, .. } => &expr.kind,
+                        other => other,
+                    };
+                    if let ExprKind::Var(name) = target {
                         if let Some(ty) = self.var_types.get(name).cloned() {
                             self.havoc_preserving_seq_len("mut", name, &ty);
                         }

@@ -568,7 +568,11 @@ fn walk_expr_io(e: &Expr, flags: &mut (bool, bool, bool, bool)) {
             walk_expr_io(a, flags);
             walk_expr_io(b, flags);
         }
-        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::Try(a) | ExprKind::Cast { expr: a, .. } => {
+        ExprKind::Unary(_, a)
+        | ExprKind::Len(a)
+        | ExprKind::Try(a)
+        | ExprKind::Ref { expr: a, .. }
+        | ExprKind::Cast { expr: a, .. } => {
             walk_expr_io(a, flags);
         }
         ExprKind::If { cond, then_branch, else_branch } => {

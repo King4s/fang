@@ -28,6 +28,40 @@ impl TypeChecker {
             ExprKind::BoolLit(_) => Type::Bool,
             ExprKind::FloatLit(_) => Type::F64,
             ExprKind::StrLit(_) => Type::Str,
+            ExprKind::ByteStr(bytes) => Type::Array(Box::new(Type::U8), bytes.len()),
+            ExprKind::Ref { mutable, expr: inner } => {
+                let ity = self.check_expr(inner, None);
+                if *mutable {
+                    if let ExprKind::Var(name) = &inner.kind {
+                        if let Some(b) = self.lookup(name) {
+                            if !b.mutable && !matches!(b.ty, Type::MutSlice(_)) {
+                                self.errors.push(Diagnostic::error(
+                                    "E0207",
+                                    format!("cannot take &mut reference to immutable variable '{}'", name),
+                                    expr.span,
+                                ));
+                            }
+                        }
+                    }
+                    if matches!(ity, Type::Slice(_)) {
+                        self.errors.push(Diagnostic::error(
+                            "E0207",
+                            "cannot take &mut reference to immutable slice &[T]",
+                            expr.span,
+                        ));
+                    }
+                }
+                match ity {
+                    Type::Array(t, _) | Type::Vec(t) | Type::Slice(t) | Type::MutSlice(t) => {
+                        if *mutable {
+                            Type::MutSlice(t)
+                        } else {
+                            Type::Slice(t)
+                        }
+                    }
+                    other => other,
+                }
+            }
             ExprKind::Var(name) => {
                 if let Some(b) = self.lookup(name) {
                     b.ty.clone()
@@ -456,6 +490,9 @@ impl TypeChecker {
                     ));
                 }
                 if lt != rt {
+                    if self.in_spec && lt.is_int() && rt.is_int() {
+                        return Type::I64;
+                    }
                     self.errors.push(Diagnostic::error(
                         "E0229",
                         format!("mismatched operand types for '{}': {} vs {}", op, lt, rt),
@@ -484,6 +521,9 @@ impl TypeChecker {
                     ));
                 }
                 if lt != rt {
+                    if self.in_spec && lt.is_int() && rt.is_int() {
+                        return Type::I64;
+                    }
                     self.errors.push(Diagnostic::error(
                         "E0229",
                         format!("mismatched operand types for '{}': {} vs {}", op, lt, rt),
@@ -522,7 +562,7 @@ impl TypeChecker {
                 } else {
                     lt
                 };
-                if !lt.is_numeric() || lt != rt {
+                if !lt.is_numeric() || (lt != rt && !(self.in_spec && lt.is_int() && rt.is_int())) {
                     self.errors.push(Diagnostic::error(
                         "E0230",
                         format!(
@@ -543,7 +583,7 @@ impl TypeChecker {
                 } else {
                     lt
                 };
-                if lt != rt {
+                if lt != rt && !(self.in_spec && lt.is_int() && rt.is_int()) {
                     self.errors.push(Diagnostic::error(
                         "E0231",
                         format!(

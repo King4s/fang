@@ -209,6 +209,18 @@ impl Parser {
                 let inner = self.parse_unary()?;
                 Ok(self.mk_expr(ExprKind::Unary(UnOp::Not, Box::new(inner)), tok.span))
             }
+            TokenKind::Amp => {
+                let tok = self.advance();
+                let mutable = self.eat(&TokenKind::Mut);
+                let inner = self.parse_unary()?;
+                Ok(self.mk_expr(
+                    ExprKind::Ref {
+                        mutable,
+                        expr: Box::new(inner),
+                    },
+                    tok.span,
+                ))
+            }
             _ => self.parse_postfix(),
         }
     }
@@ -294,6 +306,10 @@ impl Parser {
             TokenKind::Str(s) => {
                 self.advance();
                 Ok(self.mk_expr(ExprKind::StrLit(s), tok.span))
+            }
+            TokenKind::ByteStr(bytes) => {
+                self.advance();
+                Ok(self.mk_expr(ExprKind::ByteStr(bytes), tok.span))
             }
             TokenKind::True => {
                 self.advance();
@@ -502,6 +518,23 @@ impl Parser {
                         },
                         tok.span,
                     ))
+                } else if (name == "assert_eq" || name == "test_assert")
+                    && *self.peek_kind() == TokenKind::Bang
+                    && *self.peek_at(1) == TokenKind::LParen
+                {
+                    self.advance(); // consume '!'
+                    self.advance(); // consume '('
+                    let mut args = Vec::new();
+                    while *self.peek_kind() != TokenKind::RParen
+                        && *self.peek_kind() != TokenKind::Eof
+                    {
+                        args.push(self.parse_expr_with_struct(true)?);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::RParen, "')'")?;
+                    Ok(self.mk_expr(ExprKind::Call { callee: name, args }, tok.span))
                 } else if self.eat(&TokenKind::LParen) {
                     let mut args = Vec::new();
                     while *self.peek_kind() != TokenKind::RParen

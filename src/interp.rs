@@ -139,7 +139,11 @@ impl<'a> Interp<'a> {
         // Copy back mutated &mut slice arguments into caller environment
         for (p, aexpr) in f.params.iter().zip(arg_exprs.iter()) {
             if matches!(p.ty, Type::MutSlice(_)) {
-                if let ExprKind::Var(caller_var) = &aexpr.kind {
+                let target = match &aexpr.kind {
+                    ExprKind::Ref { expr, .. } => &expr.kind,
+                    other => other,
+                };
+                if let ExprKind::Var(caller_var) = target {
                     if let Some(updated) = env.get(&p.name) {
                         caller_env.insert(caller_var.clone(), updated.clone());
                     }
@@ -320,6 +324,10 @@ impl<'a> Interp<'a> {
             ExprKind::FloatLit(s) => Ok(Value::Float(s.parse::<f64>().unwrap_or(0.0))),
             ExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
             ExprKind::StrLit(s) => Ok(Value::Str(s.clone())),
+            ExprKind::ByteStr(bytes) => Ok(Value::Array(
+                bytes.iter().map(|&b| Value::Int(b as i128)).collect(),
+            )),
+            ExprKind::Ref { expr: inner, .. } => self.eval_expr(inner, env),
             ExprKind::Var(name) => env
                 .get(name)
                 .cloned()
@@ -533,6 +541,20 @@ impl<'a> Interp<'a> {
                         let p = self.eval_expr(&args[0], env)?.as_str()?;
                         let d = self.eval_expr(&args[1], env)?.as_str()?;
                         return Ok(Value::Bool(std::fs::write(p, d).is_ok()));
+                    }
+                    "test_assert" => {
+                        if !self.eval_expr(&args[0], env)?.as_bool()? {
+                            return Err("runtime assert! failed".into());
+                        }
+                        return Ok(Value::Unit);
+                    }
+                    "assert_eq" => {
+                        let lv = self.eval_expr(&args[0], env)?;
+                        let rv = self.eval_expr(&args[1], env)?;
+                        if lv != rv {
+                            return Err(format!("assert_eq! failed: left={} != right={}", lv.display(), rv.display()));
+                        }
+                        return Ok(Value::Unit);
                     }
                     _ => {}
                 }

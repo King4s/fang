@@ -29,6 +29,23 @@ impl<'a> VcGen<'a> {
             }
             ExprKind::BoolLit(b) => SymVal::Bool(Formula::Bool(*b)),
             ExprKind::StrLit(_) => SymVal::Int(Term::Var(self.fresh_name("str"))),
+            ExprKind::ByteStr(bytes) => {
+                let arr = Term::Var(self.fresh_name("bstr"));
+                self.seq_facts.push(Formula::Eq(
+                    Term::Len(Box::new(arr.clone())),
+                    Term::Int(bytes.len() as i128),
+                ));
+                if bytes.len() <= 32 {
+                    for (i, &b) in bytes.iter().enumerate() {
+                        self.seq_facts.push(Formula::Eq(
+                            Term::Select(Box::new(arr.clone()), Box::new(Term::Int(i as i128))),
+                            Term::Int(b as i128),
+                        ));
+                    }
+                }
+                SymVal::Int(arr)
+            }
+            ExprKind::Ref { expr: inner, .. } => self.eval_expr(inner, check_runtime),
             ExprKind::Var(name) => self.env.get(name).cloned().unwrap_or_else(|| {
                 if ty == Type::Bool {
                     SymVal::Bool(Formula::Atom(name.clone()))

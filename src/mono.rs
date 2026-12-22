@@ -357,7 +357,7 @@ fn rewrite_expr(
             rewrite_expr(a, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
             rewrite_expr(b, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
         }
-        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::Try(a) | ExprKind::FieldAccess { base: a, .. } => {
+        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::Try(a) | ExprKind::Ref { expr: a, .. } | ExprKind::FieldAccess { base: a, .. } => {
             rewrite_expr(a, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
         }
         ExprKind::Index { base, index } => {

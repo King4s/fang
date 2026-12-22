@@ -532,6 +532,11 @@ pub enum ExprKind {
     FloatLit(String),
     BoolLit(bool),
     StrLit(String),
+    ByteStr(Vec<u8>),
+    Ref {
+        mutable: bool,
+        expr: Box<Expr>,
+    },
     Var(String),
     Result,
     Binary(BinOp, Box<Expr>, Box<Expr>),

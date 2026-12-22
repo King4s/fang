@@ -283,7 +283,7 @@ fn collect_modified_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_modified_in_expr(&arm.body, out);
             }
         }
-        ExprKind::Try(e) => collect_modified_in_expr(e, out),
+        ExprKind::Try(e) | ExprKind::Ref { expr: e, .. } => collect_modified_in_expr(e, out),
         ExprKind::Call { args, .. } => {
             for a in args {
                 collect_modified_in_expr(a, out);
