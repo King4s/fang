@@ -20,8 +20,10 @@
 - Verify + run `#[test]`: `fang test [file.fg] --format json`
 - Explain APIs & proof status: `fang explain [file.fg] --format json`
 - Build & run natively: `fang run [file.fg]` (or `--interp`)
-- Export to C / TS / JS(WASM) / Python / Go / Rust / LLM tool JSON: `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>`
-- Portable C11 emit: `fang build <file.fg> --backend c --emit-c`
+- Export to C / TS / JS(WASM) / Python / Go / Rust / LLM tool JSON (with `&[u8]` & flat `struct` FFI): `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>`
+- Direct zero-`rustc` WebAssembly 1.0, C11, or native Rust build: `fang build <file.fg> --backend wasm|c|rust -o <out>`
+- Self-update (SHA-256 verified) & Windows popup notifier: `fang update [--check] [--yes] [--install-notifier]`
+- Self-hosted verified kernels: `fang_core/self_hosted.fg` -> `src/self_hosted.rs` (certified with `fang_core/self_hosted.cert.json`)
 - Toolchain diagnostics: `fang doctor`
 - Headless LSP server: `fang lsp`
 - MCP server (13 tools): `fang mcp` (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`)

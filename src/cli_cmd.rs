@@ -404,9 +404,10 @@ Use `fang` to write, formally verify, test, explain, and export safe `.fg` code 
 - `fang test [file.fg] --format json` — verifies contracts and runs all `#[test]` functions.\n\
 - `fang explain [file.fg] --format json` — summarizes structs, enums, functions, contracts, and proof status.\n\
 - `fang run [file.fg]` — verifies and runs natively (or `--interp` for instant feedback).\n\
-- `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>` — export verified modules anywhere.\n\
-- `fang build <file.fg> --backend c --emit-c` — emit portable C11 source.\n\
-- `fang build [file.fg] --target wasm32-unknown-unknown` — cross-compile to WebAssembly.\n\
+- `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>` — export verified modules anywhere (direct zero-`rustc` WASM + `&[u8]` + flat `struct` FFI).\n\
+- `fang update [--check] [--yes] [--install-notifier]` — zero-dependency SHA-256-verified self-updater & Windows popup notifier.\n\
+- `fang build <file.fg> --backend wasm|c|rust -o <out>` — emit direct WebAssembly 1.0, portable C11, or native Rust binary.\n\
+- `fang build [file.fg] --target wasm32-unknown-unknown` — cross-compile to WebAssembly via rustc.\n\
 - `fang doctor` — check local toolchain status.\n\
 - `fang lsp` — headless stdio Language Server.\n\
 - `fang mcp` — built-in stdio MCP server (13 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`).\n\n\
@@ -434,12 +435,14 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang test [file.fg] --format json`\n\
 - `fang explain [file.fg] --format json`\n\
 - `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>`\n\
-- `fang build <file.fg> --backend c --emit-c`\n\
+- `fang update [--check] [--yes] [--install-notifier]`\n\
+- `fang build <file.fg> --backend wasm|c|rust -o <out>`\n\
 - `fang doctor`\n\
 - `fang lsp` (headless stdio LSP server)\n\
 - `fang mcp` (13 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`)\n\n\
 ## Language & Verification Features\n\n\
-- Types: `i64`, `u64`, `i32`, `u32`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator)\n\
+- Types: `i64`, `u64`, `i32`, `u32`, `i16`, `u16`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator), `for item in slice`, `b\"...\"`/`b'x'`, `&`/`&mut` refs, runtime `assert!`/`assert_eq!`\n\
+- Bindgen FFI: scalars across all 7 targets; `&[u8]` & flat scalar `struct`s in JS/TS (zero-`rustc` WASM + `Uint8Array`), Python (`ctypes.Structure`), C11 (`typedef struct`), Go (`C.Struct`), and zero-warning Rust\n\
 - Embedded stdlib (13 modules): `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`, `std/encoding.fg`, `std/fixed.fg`, `std/crc.fg`\n\
 - Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)\n\
 - Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift bounds, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection\n";
