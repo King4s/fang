@@ -1,0 +1,17 @@
+// Fang 2026.12.23+2144 formally verified IEEE 802.3 CRC32 reference engine.
+// Reuses std/crc.fg directly (exposes crc32_ieee and crc32_ieee_stream with zero wrapper bugs).
+
+import "std/crc.fg";
+
+pub fn crc32_ieee_stream(data: &[u8]) -> u32 {
+    let mut crc: u32 = 4294967295; // 0xFFFFFFFF
+    let mut i: usize = 0;
+    while i < data.len()
+        invariant { i <= data.len() }
+        decreases { data.len() - i }
+    {
+        crc = crc32_ieee_step(crc, data[i]);
+        i = i + 1;
+    }
+    return crc ^ 4294967295;
+}

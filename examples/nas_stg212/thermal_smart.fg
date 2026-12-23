@@ -1,0 +1,156 @@
+// Fang formally verified core for nas-guard:
+// - Thermal hysteresis state machine (NORMAL/MILD/WARM/CRITICAL)
+// - ATA spindown timer encoding (hdparm -S values)
+// - 512-byte ATA SMART checksum verification & attribute unpacking
+// - Health alert bitmask evaluation
+// - Overflow-safe NTP 1900 -> Unix 1970 epoch offset calculation
+
+pub fn classify_thermal_zone(temp_c: i32, prev_zone: i32) -> i32
+    requires { temp_c >= -50 && temp_c <= 200 }
+    requires { prev_zone >= 0 && prev_zone <= 3 }
+    ensures { result >= 0 && result <= 3 }
+{
+    if temp_c >= 52 {
+        return 3;
+    }
+    if temp_c >= 47 {
+        if prev_zone == 3 && temp_c > 50 {
+            return 3;
+        }
+        return 2;
+    }
+    if temp_c >= 42 {
+        if prev_zone == 3 && temp_c > 50 {
+            return 3;
+        }
+        if prev_zone == 2 && temp_c > 45 {
+            return 2;
+        }
+        return 1;
+    }
+    if prev_zone == 2 && temp_c > 45 {
+        return 2;
+    }
+    if prev_zone == 1 && temp_c > 40 {
+        return 1;
+    }
+    return 0;
+}
+
+pub fn spindown_code_for_zone(zone: i32) -> u8
+    requires { zone >= 0 && zone <= 3 }
+    ensures { result >= 36 && result <= 240 }
+{
+    if zone == 3 {
+        return 36;
+    }
+    if zone == 2 {
+        return 60;
+    }
+    if zone == 1 {
+        return 120;
+    }
+    return 240;
+}
+
+pub fn verify_smart_checksum(buf: &[u8]) -> bool {
+    if buf.len() < 512 {
+        return false;
+    }
+    let mut sum: u32 = 0;
+    let mut i: usize = 0;
+    while i < 512
+        invariant { i <= 512 }
+        invariant { sum <= (i as u32) * 255 }
+        decreases { 512 - i }
+    {
+        sum = sum + (buf[i] as u32);
+        i = i + 1;
+    }
+    return (sum & 255) == 0;
+}
+
+pub fn extract_smart_attr_raw(buf: &[u8], attr_id: u8) -> i64 {
+    if buf.len() < 362 {
+        return -1;
+    }
+    let mut slot: usize = 0;
+    while slot < 30
+        invariant { slot <= 30 }
+        decreases { 30 - slot }
+    {
+        let off: usize = 2 + slot * 12;
+        if buf[off] == attr_id {
+            let b0: i64 = buf[off + 5] as i64;
+            let b1: i64 = buf[off + 6] as i64;
+            let b2: i64 = buf[off + 7] as i64;
+            let b3: i64 = buf[off + 8] as i64;
+            let b4: i64 = buf[off + 9] as i64;
+            let b5: i64 = buf[off + 10] as i64;
+            return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+                 + b4 * 4294967296 + b5 * 1099511627776;
+        }
+        slot = slot + 1;
+    }
+    return -1;
+}
+
+pub fn extract_smart_temp_c(buf: &[u8]) -> i32 {
+    if buf.len() < 362 {
+        return -1;
+    }
+    let mut slot: usize = 0;
+    while slot < 30
+        invariant { slot <= 30 }
+        decreases { 30 - slot }
+    {
+        let off: usize = 2 + slot * 12;
+        if buf[off] == 194 {
+            return buf[off + 5] as i32;
+        }
+        slot = slot + 1;
+    }
+    return -1;
+}
+
+pub fn assess_smart_health(temp_c: i32, realloc: i64, pending: i64, uncorr: i64, crc_err: i64) -> i32
+    ensures { result >= 0 && result <= 63 }
+{
+    let mut mask: i32 = 0;
+    if temp_c >= 50 {
+        mask = mask + 1;
+    }
+    if temp_c >= 56 {
+        mask = mask + 2;
+    }
+    if realloc > 0 {
+        mask = mask + 4;
+    }
+    if pending > 0 {
+        mask = mask + 8;
+    }
+    if uncorr > 0 {
+        mask = mask + 16;
+    }
+    if crc_err > 0 {
+        mask = mask + 32;
+    }
+    return mask;
+}
+
+pub fn compute_ntp_offset_secs(ntp_tx_sec: u32, unix_now: i64) -> i64
+    requires { unix_now >= 0 && unix_now <= 4102444800 }
+{
+    let ntp_i64: i64 = ntp_tx_sec as i64;
+    let unix_from_ntp: i64 = ntp_i64 - 2208988800;
+    return unix_from_ntp - unix_now;
+}
+
+#[test]
+fn test_thermal_and_spindown_bounds() {
+    let z = classify_thermal_zone(48, 2);
+    let s = spindown_code_for_zone(z);
+    assert { z >= 0 && z <= 3 && s >= 36 && s <= 240 };
+    let h = assess_smart_health(56, 1, 2, 3, 4);
+    assert { h >= 0 && h <= 63 };
+}

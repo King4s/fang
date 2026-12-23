@@ -74,6 +74,19 @@ Every stage below is written in `#[total]` Fang, formally verified with `verify_
 - [`tests/real_projects_corpus.rs`](tests/real_projects_corpus.rs) — 5 verified end-to-end cores modeled on real Rust systems projects (`const`, `u16`/`i16`, `break`/`continue`, constant mask/shift prover bounds, `&[u8]` FFI, and drop-in zero-warning Rust via `rustc -D warnings`).
 - [`examples/ai_broker_policy.fg`](examples/ai_broker_policy.fg) + [`tests/ai_broker_policy_test.rs`](tests/ai_broker_policy_test.rs) — formally verified AI-broker validation & delivery state-machine kernel (idempotency key validation, self-send/TTL/reply-depth bounds, terminal-state immutability, safe push-target gate, Fletcher-16 checksum) certified with SHA-256 and exported to Rust, C11, Go, and Python `ctypes`.
 
+### Bare-Metal Showcase: 2012 128 MB ARMv6 NAS
+
+Real hardware proof on a fanless 2012 **MitraStar STG-212** (Oxford OX820 dual-core ARMv6K, 128 MB RAM, **no VFP/NEON**, Debian 12 `armel`) — **310/310 VCs proved** across 3 SHA-256-certified Fang kernels in [`examples/nas_stg212/`](examples/nas_stg212/) with **zero feature loss**:
+
+| Tool | Original Debian | Rust+Fang (static musl) | C11+Fang+ASM (`-mcpu=mpcorenovfp`) | Change |
+|---|---:|---:|---:|---:|
+| **`nas-guard`** | `smartd`+`cron`+scripts (`1,684 KB` RAM) | `417 KB` bin / `392 KB` RSS | **`17.6 KB`** bin / `648 KB` RSS* | **-95.8%** bin |
+| **`nas-discover`** | Python 3 `wsdd`+`avahi`+`dbus`+`nmbd` (`16.7 MB` RAM) | `352 KB` bin / `252 KB` RSS | **`17.7 KB`** bin / `680 KB` RSS* | **-95.0%** bin / **-98.5%** RSS |
+| **`nas-verify`** | — | `378 KB` bin (`108 MiB/s` ASM) | **`9.5 KB`** bin (`96.7 MiB/s` ASM) | **-97.5%** bin / **6.23×** vs C scalar |
+| **All 3 combined** | >10 MB | `1.12 MB` | **`44.7 KB`** | **-96.1%** bin |
+
+*\*C11+Fang dynamically links Debian's shared `libc.so.6`; total replaced daemon stack fell from **55.4 MB → 20.8 MB (-62.4%)** and swap dropped from **28.8 MB → 0 KB**. Full write-up & ARMv6K benchmarks: [`docs/SHOWCASE_ARMV6_NAS.md`](docs/SHOWCASE_ARMV6_NAS.md).*
+
 ## Key Capabilities
 
 - **Zero-Dependency Direct WebAssembly 1.0 Compiler (`--backend wasm`)**: Emits valid `.wasm` modules directly in pure Rust with **no `rustc` or C compiler required**, including aligned linear-memory allocation (`__fang_alloc` / `__fang_reset`), `&[u8]` byte slices, `for b in buf`, and flat scalar `struct`s.
@@ -158,6 +171,7 @@ fang update --uninstall-notifier        # remove the scheduled popup notifier
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) — module pipeline from lexer to prover, backends, and MCP
+- [Bare-Metal ARMv6 NAS Showcase](docs/SHOWCASE_ARMV6_NAS.md) — 2012 128 MB NAS: 1.12 MB Rust+Fang → 44.7 KB C11+Fang+ARMv6K ASM (`310/310 VCs`)
 - [Roadmap](docs/ROADMAP.md) — completed milestones and next planned features
 - [Contributing](CONTRIBUTING.md) — zero-dependency policy, 750-line file limit, CalVer, and testing gates
 - [AGENTS.md](AGENTS.md) — compact agent command reference

@@ -1,0 +1,195 @@
+// Fang 2026.12.23+2144 formally verified packet classifier for nas-discover.
+// Self-contained per-function slice signatures so `fang bindgen --lang c` emits
+// 100% unmodified, valid C11 (zero dropped slice-length args, zero b"..." = 0 bug).
+
+pub fn to_lower_ascii(b: u8) -> u8 {
+    if b >= 65 && b <= 90 {
+        return b + 32;
+    }
+    return b;
+}
+
+pub fn mdns_is_valid_query(pkt: &[u8]) -> bool {
+    if pkt.len() < 12 {
+        return false;
+    }
+    let flags_hi: u8 = pkt[2];
+    if (flags_hi & 128) != 0 {
+        return false;
+    }
+    let qd_hi: u32 = pkt[4] as u32;
+    let qd_lo: u32 = pkt[5] as u32;
+    return (qd_hi * 256 + qd_lo) >= 1;
+}
+
+// Walks DNS wire-format QNAME labels starting at offset 12 (strictly bounded, rejects compression).
+// Returns: 0=ignore, 1=host A (nas-backup/nas-debian.local), 2=_smb._tcp.local, 3=_services._dns-sd._udp.local
+pub fn mdns_classify_question(pkt: &[u8]) -> i32 {
+    if pkt.len() < 12 {
+        return 0;
+    }
+    if (pkt[2] & 128) != 0 {
+        return 0;
+    }
+    if ((pkt[4] as u32) * 256 + (pkt[5] as u32)) < 1 {
+        return 0;
+    }
+    let mut pos: usize = 12;
+    let mut labels: usize = 0;
+    let mut saw_host: bool = false;
+    let mut saw_smb: bool = false;
+    let mut saw_tcp: bool = false;
+    let mut saw_services: bool = false;
+    let mut saw_dnssd: bool = false;
+    let mut saw_udp: bool = false;
+    let mut saw_local: bool = false;
+
+    while pos < pkt.len() && labels < 8
+        invariant { labels <= 8 }
+        decreases { 8 - labels }
+    {
+        let llen: usize = pkt[pos] as usize;
+        if llen == 0 {
+            break;
+        }
+        if llen >= 64 {
+            return 0;
+        }
+        if pkt.len() - pos - 1 < llen {
+            return 0;
+        }
+        let s: usize = pos + 1;
+        if labels == 0 && llen == 10 {
+            if to_lower_ascii(pkt[s]) == 110 && to_lower_ascii(pkt[s + 1]) == 97
+                && to_lower_ascii(pkt[s + 2]) == 115 && pkt[s + 3] == 45
+            {
+                if to_lower_ascii(pkt[s + 4]) == 98 && to_lower_ascii(pkt[s + 5]) == 97
+                    && to_lower_ascii(pkt[s + 6]) == 99 && to_lower_ascii(pkt[s + 7]) == 107
+                    && to_lower_ascii(pkt[s + 8]) == 117 && to_lower_ascii(pkt[s + 9]) == 112
+                {
+                    saw_host = true;
+                }
+                if to_lower_ascii(pkt[s + 4]) == 100 && to_lower_ascii(pkt[s + 5]) == 101
+                    && to_lower_ascii(pkt[s + 6]) == 98 && to_lower_ascii(pkt[s + 7]) == 105
+                    && to_lower_ascii(pkt[s + 8]) == 97 && to_lower_ascii(pkt[s + 9]) == 110
+                {
+                    saw_host = true;
+                }
+            }
+        }
+        if labels == 0 && llen == 4 && pkt[s] == 95
+            && to_lower_ascii(pkt[s + 1]) == 115 && to_lower_ascii(pkt[s + 2]) == 109
+            && to_lower_ascii(pkt[s + 3]) == 98
+        {
+            saw_smb = true;
+        }
+        if labels == 1 && llen == 4 && pkt[s] == 95
+            && to_lower_ascii(pkt[s + 1]) == 116 && to_lower_ascii(pkt[s + 2]) == 99
+            && to_lower_ascii(pkt[s + 3]) == 112
+        {
+            saw_tcp = true;
+        }
+        if labels == 0 && llen == 9 && pkt[s] == 95
+            && to_lower_ascii(pkt[s + 1]) == 115 && to_lower_ascii(pkt[s + 2]) == 101
+            && to_lower_ascii(pkt[s + 3]) == 114 && to_lower_ascii(pkt[s + 4]) == 118
+            && to_lower_ascii(pkt[s + 5]) == 105 && to_lower_ascii(pkt[s + 6]) == 99
+            && to_lower_ascii(pkt[s + 7]) == 101 && to_lower_ascii(pkt[s + 8]) == 115
+        {
+            saw_services = true;
+        }
+        if labels == 1 && llen == 7 && pkt[s] == 95
+            && to_lower_ascii(pkt[s + 1]) == 100 && to_lower_ascii(pkt[s + 2]) == 110
+            && to_lower_ascii(pkt[s + 3]) == 115 && pkt[s + 4] == 45
+            && to_lower_ascii(pkt[s + 5]) == 115 && to_lower_ascii(pkt[s + 6]) == 100
+        {
+            saw_dnssd = true;
+        }
+        if labels == 2 && llen == 4 && pkt[s] == 95
+            && to_lower_ascii(pkt[s + 1]) == 117 && to_lower_ascii(pkt[s + 2]) == 100
+            && to_lower_ascii(pkt[s + 3]) == 112
+        {
+            saw_udp = true;
+        }
+        if llen == 5
+            && to_lower_ascii(pkt[s]) == 108 && to_lower_ascii(pkt[s + 1]) == 111
+            && to_lower_ascii(pkt[s + 2]) == 99 && to_lower_ascii(pkt[s + 3]) == 97
+            && to_lower_ascii(pkt[s + 4]) == 108
+        {
+            saw_local = true;
+        }
+        pos = s + llen;
+        labels = labels + 1;
+    }
+
+    if !saw_local {
+        return 0;
+    }
+    if saw_host && labels == 2 {
+        return 1;
+    }
+    if saw_smb && saw_tcp && labels == 3 {
+        return 2;
+    }
+    if saw_services && saw_dnssd && saw_udp && labels == 4 {
+        return 3;
+    }
+    return 0;
+}
+
+// Returns: 0 = ignore, 1 = Probe, 2 = Resolve
+pub fn wsd_classify_udp(pkt: &[u8]) -> i32 {
+    if pkt.len() < 20 {
+        return 0;
+    }
+    let lim7: usize = pkt.len() - 7;
+    let mut i: usize = 0;
+    while i <= lim7
+        invariant { i <= lim7 + 1 }
+        decreases { lim7 + 1 - i }
+    {
+        if to_lower_ascii(pkt[i]) == 109 && to_lower_ascii(pkt[i + 1]) == 97
+            && to_lower_ascii(pkt[i + 2]) == 116 && to_lower_ascii(pkt[i + 3]) == 99
+            && to_lower_ascii(pkt[i + 4]) == 104 && to_lower_ascii(pkt[i + 5]) == 101
+            && to_lower_ascii(pkt[i + 6]) == 115
+        {
+            return 0;
+        }
+        i = i + 1;
+    }
+    let lim5: usize = pkt.len() - 5;
+    let mut j: usize = 0;
+    while j <= lim5
+        invariant { j <= lim5 + 1 }
+        decreases { lim5 + 1 - j }
+    {
+        if to_lower_ascii(pkt[j]) == 112 && to_lower_ascii(pkt[j + 1]) == 114
+            && to_lower_ascii(pkt[j + 2]) == 111 && to_lower_ascii(pkt[j + 3]) == 98
+            && to_lower_ascii(pkt[j + 4]) == 101
+        {
+            return 1;
+        }
+        j = j + 1;
+    }
+    let mut k: usize = 0;
+    while k <= lim7
+        invariant { k <= lim7 + 1 }
+        decreases { lim7 + 1 - k }
+    {
+        if to_lower_ascii(pkt[k]) == 114 && to_lower_ascii(pkt[k + 1]) == 101
+            && to_lower_ascii(pkt[k + 2]) == 115 && to_lower_ascii(pkt[k + 3]) == 111
+            && to_lower_ascii(pkt[k + 4]) == 108 && to_lower_ascii(pkt[k + 5]) == 118
+            && to_lower_ascii(pkt[k + 6]) == 101
+        {
+            return 2;
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
+pub fn wsd_is_http_post(req: &[u8]) -> bool {
+    if req.len() < 5 {
+        return false;
+    }
+    return req[0] == 80 && req[1] == 79 && req[2] == 83 && req[3] == 84 && req[4] == 32;
+}
