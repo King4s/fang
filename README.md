@@ -84,7 +84,7 @@ Real hardware proof on a fanless 2012 **MitraStar STG-212** (Oxford OX820 dual-c
 | **`nas-discover`** | Python `wsdd`+`avahi`+`dbus`+`nmbd` (`16.7 MB`) | `352 KB` bin / `252 KB` RSS | `17.7 KB` bin / `680 KB` RSS* | **`10.7 KB` static / `4 KB` RSS** |
 | **`nas-verify`** | — | `378 KB` bin (`108 MiB/s` ASM) | `9.5 KB` bin (`96.7 MiB/s` ASM) | **`17.5 KB`** (`104.8` 1c / **`174.3 MiB/s`** 2c CRC32, SHA-256) |
 
-*`nas-guard` & `nas-discover` link **zero `libc`**, **zero dynamic linker**, and **zero heap** (`ldd`: `not a dynamic executable`, `VmSize: 148 KB`, `VmRSS: 4 KB`, `VmData: 0 KB`, `VmSwap: 0 KB`). Full benchmarks, honest ARM11 notes & reproducible certs: [`docs/SHOWCASE_ARMV6_NAS.md`](docs/SHOWCASE_ARMV6_NAS.md).*
+*`-nostdlib` ARMv6K `svc #0` delivers the **10.7 KB static ELF / 4 KB VmRSS** footprint (`ldd`: `not a dynamic executable`, `0 KB` heap/swap); **Fang** provides the zero-overhead formal safety proofs (`393/393 VCs`, zero `malloc`, zero `libc`) for untrusted LAN packet parsing, ATA SMART decoding, and CRC32/SHA-256 oracles — optimize down to the last bit without giving up safety. Full breakdown & honest ARM11 notes: [`docs/SHOWCASE_ARMV6_NAS.md`](docs/SHOWCASE_ARMV6_NAS.md).*
 
 ## Key Capabilities
 

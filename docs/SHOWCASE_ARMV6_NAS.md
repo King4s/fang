@@ -34,6 +34,21 @@ Every replacement passed full end-to-end functional verification with **zero fea
 
 ---
 
+## Credit Where It's Due: Zero-Libc C/ASM vs. Fang
+
+Plenty of engineers have stripped embedded Linux down to the last kilobyte — this showcase is explicit about which win comes from where:
+
+| Win | Real Source |
+|---|---|
+| **`10.7 KB` / `12.2 KB` static ELF & `4 KB` VmRSS** | Architecture + freestanding `-nostdlib` C + raw ARMv6K `svc #0` syscalls (removing Python 3, D-Bus, Avahi, `nmbd`, `smartd`, `cron`, `libc.so.6`, and `ld-linux.so.3`) |
+| **`104.8` / `174.3 MiB/s` CRC32 & `25.5 MiB/s` SHA-256** | Hand-written ARMv6K assembly (`.S`) + dual-core `pthread` (`nas-verify`) |
+| **`tailscaled` 37→14 MB, `dropbear` 8→1.1 MB, static IP** | Standard Go `ts_omit_*` build tags and Linux system tuning (0% Fang) |
+| **Formal safety at zero runtime cost (`393/393 VCs` in 48 ms)** | **Fang** — bounds safety, overflow freedom, DNS compression-loop termination, thermal state-machine invariants, and verified CRC32/SHA-256 reference oracles exported as freestanding C11/Rust with **zero `malloc`, zero runtime, and zero `libc`** |
+
+> **Why Fang matters here:** Raw `-nostdlib` C + `svc #0` assembly can hit **10.7 KB static ELF / 4 KB VmRSS**, *but* normally forces you to parse untrusted LAN packets (mDNS/WSD) and raw 512-byte ATA SMART buffers in unverified C with classic buffer-overread/UB risk. Fang closes that gap: you can optimize down to the very last bit **without giving up formal safety**.
+
+---
+
 ## Hardware OX820 ARMv6K Benchmark (`nas-verify --bench`)
 
 All engines verified bit-for-bit against Fang's formally verified reference kernels (`std/crc.fg` and `sha256_ref.fg`):
