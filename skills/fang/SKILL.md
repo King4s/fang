@@ -22,17 +22,18 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang explain [file.fg] --format json`
 - `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>`
 - `fang update [--check] [--yes] [--install-notifier [--interval-mins <n>]] [--uninstall-notifier] [--test-notify]`
-- `fang build <file.fg> --backend c --emit-c`
+- `fang build <file.fg> --backend wasm|c|rust -o <out>` (`--backend wasm` compiles WebAssembly 1.0 directly with zero `rustc`!)
 - `fang doctor`
 - `fang lsp` (headless stdio LSP server)
 - `fang mcp` (13 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`)
 
 ## Language & Verification Features
 
-- Types: `i64`, `u64`, `i32`, `u32`, `i16`, `u16`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator), top-level `const`, `break`/`continue`, `b"..."`/`b'x'` byte literals, and `&`/`&mut` references
+- Types: `i64`, `u64`, `i32`, `u32`, `i16`, `u16`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator), top-level `const`, `break`/`continue`, `for item in slice`, `b"..."`/`b'x'` byte literals, and `&`/`&mut` references
 - Runtime test assertions: `assert!(cond);`, `assert_eq!(a, b);`, `test_assert(cond);` (execute at runtime in `fang test` and `rustc --test`; `assert { spec };` stays static SMT)
-- Bindgen FFI: scalars across all 7 targets; `&[u8]` byte-slices supported directly in C, Python (`bytes`/`bytearray`), Go (`[]byte`), and drop-in zero-warning Rust (`rustc -D warnings` for both lib and `--test`)
-- Embedded stdlib (13 modules): `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg`, `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`, `std/encoding.fg`, `std/fixed.fg`, `std/crc.fg` (incl. `crc32_ieee`)
+- Bindgen FFI: scalars across all 7 targets; `&[u8]` byte-slices and flat scalar `struct`s directly in JS/TS (zero-`rustc` direct WASM + `Uint8Array`), Python (`bytes` + `ctypes.Structure`), C11 (`typedef struct`), Go (`[]byte` + `C.Struct`), and zero-warning Rust (`rustc -D warnings`)
+- Embedded stdlib (13 modules): `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg` (incl. `slice_starts_with`, `slice_eq`, `count_byte`), `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`, `std/encoding.fg`, `std/fixed.fg`, `std/crc.fg` (incl. `crc32_ieee`)
+- Self-hosted verified kernels: `fang_core/self_hosted.fg` -> `src/self_hosted.rs` (certified with `fang_core/self_hosted.cert.json`)
 - Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)
-- Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift bounds, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection
-- Auto-repair v4: iterative precondition synthesis, casts, reverse sub, compound `while` decreases, and caller preconditions
+- Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift/mask bounds, exact `(x * m) / k` & `(x * m) % k`, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection
+- Auto-repair v4: iterative precondition synthesis, loop-counter `invariant` synthesis, casts, reverse sub, compound `while` decreases, and caller preconditions

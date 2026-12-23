@@ -8,7 +8,7 @@ use crate::json::{diags_to_json, JsonValue};
 use crate::prover::SolverMode;
 use crate::repair_syn::{
     find_expr_by_span_in_block, find_fn_body_brace_offset, formula_to_fang_expr, isqrt_u128,
-    repair_missing_decreases,
+    repair_missing_decreases, repair_missing_loop_invariants,
 };
 use crate::{check_source, verify_program};
 
@@ -82,6 +82,25 @@ pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
     for _round in 0..3 {
         if cur_report.is_ok() {
             break;
+        }
+        // Try synthesizing missing loop-counter invariants on failing `while` loops first.
+        if let Some((patched, inv_patches)) =
+            repair_missing_loop_invariants(&cur_src, &cur_checked, &cur_report)
+        {
+            if let Ok(next_checked) = check_source(&patched) {
+                let next_report = verify_program(&next_checked, solver);
+                let before_bad = cur_report.failed + cur_report.unknown;
+                let after_bad = next_report.failed + next_report.unknown;
+                if next_report.is_ok() || after_bad < before_bad {
+                    cur_src = patched;
+                    cur_checked = next_checked;
+                    cur_report = next_report;
+                    for (fname, clause) in inv_patches {
+                        all_patches.entry(fname).or_default().insert(clause);
+                    }
+                    continue;
+                }
+            }
         }
         let mut per_fn: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for failure in &cur_report.failures {

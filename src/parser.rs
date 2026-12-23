@@ -561,11 +561,29 @@ impl Parser {
 
     fn parse_for(&mut self) -> Result<Stmt, Diagnostic> {
         let start_tok = self.expect(TokenKind::For, "'for'")?;
-        let (var, _) = self.expect_ident("loop variable name")?;
+        let (var, var_span) = self.expect_ident("loop variable name")?;
         self.expect(TokenKind::In, "'in'")?;
-        let start = self.parse_add()?;
-        self.expect(TokenKind::DotDot, "'..'")?;
-        let end = self.parse_expr_with_struct(false)?;
+        let first = self.parse_add()?;
+        let is_range = self.eat(&TokenKind::DotDot);
+        let (start, end, elem_seq) = if is_range {
+            let end = self.parse_expr_with_struct(false)?;
+            (first, end, None)
+        } else {
+            let zero = crate::ast::Expr {
+                id: self.fresh_id(),
+                kind: ExprKind::IntLit(0),
+                span: first.span,
+            };
+            let len_base = first.clone();
+            let mut seq_expr = first;
+            seq_expr.id = self.fresh_id();
+            let len = crate::ast::Expr {
+                id: self.fresh_id(),
+                kind: ExprKind::Len(Box::new(len_base)),
+                span: seq_expr.span,
+            };
+            (zero, len, Some(seq_expr))
+        };
         let mut invariants = Vec::new();
         while *self.peek_kind() == TokenKind::Invariant {
             self.advance();
@@ -573,9 +591,34 @@ impl Parser {
             invariants.push(self.parse_expr_with_struct(true)?);
             self.expect(TokenKind::RBrace, "'}'")?;
         }
-        let body = self.parse_block()?;
+        let mut body = self.parse_block()?;
+        let loop_var = if let Some(seq_expr) = elem_seq {
+            let idx_var = format!("__for_idx_{}", self.fresh_id());
+            let bind_stmt = Stmt::Let {
+                name: var,
+                mutable: false,
+                ty: None,
+                value: crate::ast::Expr {
+                    id: self.fresh_id(),
+                    kind: ExprKind::Index {
+                        base: Box::new(seq_expr),
+                        index: Box::new(crate::ast::Expr {
+                            id: self.fresh_id(),
+                            kind: ExprKind::Var(idx_var.clone()),
+                            span: var_span,
+                        }),
+                    },
+                    span: var_span,
+                },
+                span: var_span,
+            };
+            body.stmts.insert(0, bind_stmt);
+            idx_var
+        } else {
+            var
+        };
         Ok(Stmt::For {
-            var,
+            var: loop_var,
             start,
             end,
             invariants,

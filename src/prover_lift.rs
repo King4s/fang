@@ -299,6 +299,24 @@ impl LiftCtx {
             Term::Div(a, b) | Term::Mod(a, b) => {
                 let la = self.lift_term(a);
                 let lb = self.lift_term(b);
+                if let Term::Int(k) = lb {
+                    if k > 0 {
+                        if let Some((factor, x)) = match &la {
+                            Term::Mul(l, r) => match (l.as_ref(), r.as_ref()) {
+                                (Term::Int(m), other) if m % k == 0 => Some((*m / k, other.clone())),
+                                (other, Term::Int(m)) if m % k == 0 => Some((*m / k, other.clone())),
+                                _ => None,
+                            },
+                            _ => None,
+                        } {
+                            return if matches!(t, Term::Div(_, _)) {
+                                if factor == 1 { x } else { Term::mul(Term::Int(factor), x) }
+                            } else {
+                                Term::Int(0)
+                            };
+                        }
+                    }
+                }
                 let (q, r) = self.axiomatize_div_mod(la, lb);
                 if matches!(t, Term::Div(_, _)) {
                     q

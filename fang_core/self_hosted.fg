@@ -1,0 +1,179 @@
+// Self-hosted verified core kernels used directly by Fang itself.
+// Exported via: fang bindgen fang_core/self_hosted.fg --lang rust -o src
+// Certified via: fang cert fang_core/self_hosted.fg -o fang_core/self_hosted.cert.json
+
+#[total]
+pub fn calver_is_newer(
+    c_maj: u64,
+    c_min: u64,
+    c_pat: u64,
+    c_bld: u64,
+    l_maj: u64,
+    l_min: u64,
+    l_pat: u64,
+    l_bld: u64,
+) -> bool {
+    if l_maj != c_maj {
+        return l_maj > c_maj;
+    }
+    if l_min != c_min {
+        return l_min > c_min;
+    }
+    if l_pat != c_pat {
+        return l_pat > c_pat;
+    }
+    l_bld > c_bld
+}
+
+#[total]
+pub fn clamp_notifier_interval(mins: u32) -> u32
+    ensures { 5 <= result && result <= 1440 }
+{
+    if mins < 5 {
+        return 5;
+    }
+    if mins > 1440 {
+        return 1440;
+    }
+    mins
+}
+
+#[total]
+pub fn is_hex_digit(b: u8) -> bool {
+    let is_num = b >= b'0' && b <= b'9';
+    let is_low = b >= b'a' && b <= b'f';
+    let is_upp = b >= b'A' && b <= b'F';
+    is_num || is_low || is_upp
+}
+
+#[total]
+pub fn is_valid_sha256_hex(buf: &[u8]) -> bool
+    ensures { result ==> buf.len() == 64 }
+{
+    if buf.len() != 64 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < 64
+        invariant { i <= 64 }
+        decreases { 64 - i }
+    {
+        if !is_hex_digit(buf[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+#[total]
+pub fn uleb128_size_u32(val: u32) -> u32
+    ensures { 1 <= result && result <= 5 }
+{
+    if val < 128 {
+        return 1;
+    }
+    if val < 16384 {
+        return 2;
+    }
+    if val < 2097152 {
+        return 3;
+    }
+    if val < 268435456 {
+        return 4;
+    }
+    5
+}
+
+#[total]
+pub fn sleb128_size_i64(val: i64) -> u32
+    ensures { 1 <= result && result <= 10 }
+{
+    if val >= -64 && val < 64 {
+        return 1;
+    }
+    if val >= -8192 && val < 8192 {
+        return 2;
+    }
+    if val >= -1048576 && val < 1048576 {
+        return 3;
+    }
+    if val >= -134217728 && val < 134217728 {
+        return 4;
+    }
+    if val >= -17179869184 && val < 17179869184 {
+        return 5;
+    }
+    if val >= -2199023255552 && val < 2199023255552 {
+        return 6;
+    }
+    if val >= -281474976710656 && val < 281474976710656 {
+        return 7;
+    }
+    if val >= -36028797018963968 && val < 36028797018963968 {
+        return 8;
+    }
+    if val >= -4611686018427387904 && val < 4611686018427387904 {
+        return 9;
+    }
+    10
+}
+
+#[total]
+pub fn wasm_align_up_16(offset: u32) -> u32
+    requires { offset <= 2147483632 }
+    ensures { result >= offset && result % 16 == 0 }
+{
+    let q = offset / 16;
+    let rem = offset - (q * 16);
+    if rem == 0 {
+        return q * 16;
+    }
+    (q + 1) * 16
+}
+
+#[test]
+fn test_calver_is_newer() {
+    assert_eq!(calver_is_newer(2026, 12, 22, 1244, 2026, 12, 22, 1244), false);
+    assert_eq!(calver_is_newer(2026, 12, 22, 1244, 2026, 12, 22, 2030), true);
+    assert_eq!(calver_is_newer(2026, 12, 22, 2030, 2026, 12, 22, 1244), false);
+    assert_eq!(calver_is_newer(1, 1, 0, 0, 2026, 12, 22, 1244), true);
+}
+
+#[test]
+fn test_clamp_interval() {
+    assert_eq!(clamp_notifier_interval(1), 5);
+    assert_eq!(clamp_notifier_interval(60), 60);
+    assert_eq!(clamp_notifier_interval(9999), 1440);
+}
+
+#[test]
+fn test_sha256_hex_validation() {
+    let ok = b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let bad = b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015az";
+    let short = b"deadbeef";
+    assert_eq!(is_valid_sha256_hex(&ok), true);
+    assert_eq!(is_valid_sha256_hex(&bad), false);
+    assert_eq!(is_valid_sha256_hex(&short), false);
+}
+
+#[test]
+fn test_leb128_and_align() {
+    assert_eq!(uleb128_size_u32(0), 1);
+    assert_eq!(uleb128_size_u32(127), 1);
+    assert_eq!(uleb128_size_u32(128), 2);
+    assert_eq!(uleb128_size_u32(16384), 3);
+    assert_eq!(uleb128_size_u32(2097152), 4);
+    assert_eq!(uleb128_size_u32(268435456), 5);
+
+    assert_eq!(sleb128_size_i64(0), 1);
+    assert_eq!(sleb128_size_i64(-64), 1);
+    assert_eq!(sleb128_size_i64(64), 2);
+    assert_eq!(sleb128_size_i64(-65), 2);
+    assert_eq!(sleb128_size_i64(9000000000000000000), 10);
+
+    assert_eq!(wasm_align_up_16(0), 0);
+    assert_eq!(wasm_align_up_16(1), 16);
+    assert_eq!(wasm_align_up_16(16), 16);
+    assert_eq!(wasm_align_up_16(65), 80);
+}

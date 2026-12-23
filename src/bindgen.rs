@@ -3,10 +3,43 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::ast::{CheckedProgram, Function, Type};
-use crate::backend::{Backend, CodegenOptions, RustNativeBackend, TargetSpec};
+use crate::backend::{Backend, CodegenOptions, RustNativeBackend};
 use crate::backend_c::{c_type, CBackend};
+use crate::backend_wasm::{is_ffi_flat_struct, is_wasm_supported_type};
+use crate::bindgen_wasm::{emit_js_wasm_bindings, emit_ts_wasm_bindings};
 
-/// Export verified Fang functions for C, TypeScript (WASM), Python (ctypes DLL/so), or Rust.
+fn is_ffi_param_ok(checked: &CheckedProgram, ty: &Type) -> bool {
+    is_wasm_supported_type(checked, ty)
+}
+
+fn is_ffi_ret_ok(checked: &CheckedProgram, ty: &Type) -> bool {
+    ty.is_ffi_safe() || is_ffi_flat_struct(checked, ty).is_some()
+}
+
+fn collect_flat_structs<'a>(
+    checked: &'a CheckedProgram,
+    exports: &[&Function],
+) -> Vec<&'a crate::ast::StructDef> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for f in exports {
+        for p in &f.params {
+            if let Some(def) = is_ffi_flat_struct(checked, &p.ty) {
+                if seen.insert(def.name.clone()) {
+                    out.push(def);
+                }
+            }
+        }
+        if let Some(def) = is_ffi_flat_struct(checked, &f.ret_type) {
+            if seen.insert(def.name.clone()) {
+                out.push(def);
+            }
+        }
+    }
+    out
+}
+
+/// Export verified Fang functions for C, TypeScript (WASM), Python (ctypes DLL/so), Go, or Rust.
 pub fn generate_bindings(
     checked: &CheckedProgram,
     input: &Path,
@@ -32,7 +65,7 @@ pub fn generate_bindings(
         })
         .collect();
 
-    let slice_exports: Vec<&Function> = checked
+    let rich_exports: Vec<&Function> = checked
         .program
         .functions
         .iter()
@@ -40,18 +73,18 @@ pub fn generate_bindings(
             f.is_pub
                 && f.name != "main"
                 && !f.attrs.test
-                && f.params.iter().all(|p| p.ty.is_bindgen_param())
-                && f.ret_type.is_ffi_safe()
+                && f.params.iter().all(|p| is_ffi_param_ok(checked, &p.ty))
+                && is_ffi_ret_ok(checked, &f.ret_type)
         })
         .collect();
 
     match lang {
-        "c" => emit_c_bindings(checked, stem, out_dir, &slice_exports),
+        "c" => emit_c_bindings(checked, stem, out_dir, &rich_exports),
         "rust" => emit_rust_bindings(checked, stem, out_dir),
-        "ts" => emit_ts_wasm_bindings(checked, stem, out_dir, &scalar_exports),
-        "js" => emit_js_wasm_bindings(checked, stem, out_dir, &scalar_exports),
-        "go" => emit_go_bindings(checked, stem, out_dir, &slice_exports),
-        "python" => emit_python_bindings(checked, stem, out_dir, &slice_exports),
+        "ts" => emit_ts_wasm_bindings(checked, stem, out_dir, &rich_exports, &scalar_exports),
+        "js" => emit_js_wasm_bindings(checked, stem, out_dir, &rich_exports, &scalar_exports),
+        "go" => emit_go_bindings(checked, stem, out_dir, &rich_exports),
+        "python" => emit_python_bindings(checked, stem, out_dir, &rich_exports),
         "schema" => emit_tool_schema(stem, out_dir, &scalar_exports),
         other => Err(format!(
             "unsupported bindgen language '{}'; expected c, ts, js, python, go, rust, or schema",
@@ -76,6 +109,13 @@ fn emit_c_bindings(
          #ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n",
         g = guard
     );
+    for st in collect_flat_structs(checked, exports) {
+        hdr.push_str("typedef struct {\n");
+        for fld in &st.fields {
+            hdr.push_str(&format!("    {} {};\n", c_type(&fld.ty), fld.name));
+        }
+        hdr.push_str(&format!("}} {};\n\n", st.name));
+    }
     for f in exports {
         let mut params: Vec<String> = Vec::new();
         for p in &f.params {
@@ -92,7 +132,7 @@ fn emit_c_bindings(
     hdr.push_str("\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
 
     let c_opts = CodegenOptions {
-        target: TargetSpec::Native,
+        target: crate::backend::TargetSpec::Native,
         release: true,
         verified: true,
         emit_rs: Some(c_path.clone()),
@@ -111,7 +151,7 @@ fn emit_rust_bindings(
 ) -> Result<Vec<PathBuf>, String> {
     let rs_path = out_dir.join(format!("{}.rs", stem));
     let opts = CodegenOptions {
-        target: TargetSpec::Native,
+        target: crate::backend::TargetSpec::Native,
         release: true,
         verified: true,
         emit_rs: None,
@@ -177,55 +217,6 @@ fn emit_rust_bindings(
     Ok(vec![rs_path])
 }
 
-fn emit_ts_wasm_bindings(
-    checked: &CheckedProgram,
-    stem: &str,
-    out_dir: &Path,
-    exports: &[&Function],
-) -> Result<Vec<PathBuf>, String> {
-    let wasm_path = out_dir.join(format!("{}.wasm", stem));
-    let ts_path = out_dir.join(format!("{}.ts", stem));
-
-    let opts = CodegenOptions {
-        target: TargetSpec::Wasm32,
-        release: true,
-        verified: true,
-        emit_rs: None,
-        output_path: wasm_path.clone(),
-    };
-    RustNativeBackend.build(checked, &opts)?;
-
-    let mut ts = format!(
-        "// Auto-generated by `fang bindgen --lang ts` (verified Fang WASM module)\n\
-         export interface {name}Exports {{\n",
-        name = capitalize(stem)
-    );
-    for f in exports {
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .map(|p| format!("{}: {}", p.name, ts_type(&p.ty)))
-            .collect();
-        ts.push_str(&format!(
-            "  {}({}): {};\n",
-            f.name,
-            params.join(", "),
-            ts_type(&f.ret_type)
-        ));
-    }
-    ts.push_str(&format!(
-        "}}\n\nexport async function load{name}(wasmUrl: string | URL = './{stem}.wasm'): Promise<{name}Exports> {{\n\
-         \tconst bytes = await (await fetch(wasmUrl)).arrayBuffer();\n\
-         \tconst {{ instance }} = await WebAssembly.instantiate(bytes, {{}});\n\
-         \treturn instance.exports as unknown as {name}Exports;\n}}\n",
-        name = capitalize(stem),
-        stem = stem
-    ));
-
-    fs::write(&ts_path, ts).map_err(|e| e.to_string())?;
-    Ok(vec![wasm_path, ts_path])
-}
-
 fn emit_python_bindings(
     checked: &CheckedProgram,
     stem: &str,
@@ -242,16 +233,26 @@ fn emit_python_bindings(
     let lib_path = out_dir.join(&lib_name);
     let py_path = out_dir.join(format!("{}.py", stem));
 
-    // Emit FFI-exported Rust cdylib (reuse Wasm32 export formatting without wasm target triple).
     let opts = CodegenOptions {
-        target: TargetSpec::Native,
+        target: crate::backend::TargetSpec::Native,
         release: true,
         verified: true,
         emit_rs: None,
         output_path: lib_path.clone(),
     };
     let mut rs = RustNativeBackend.emit_source(checked, &opts);
-    // Mark scalar exports as `#[no_mangle] pub extern "C" fn`, and emit safe ptr+len wrappers for `&[u8]` exports.
+    let flat_structs = collect_flat_structs(checked, exports);
+    for st in &flat_structs {
+        for pat in [
+            format!("pub struct {} {{", st.name),
+            format!("struct {} {{", st.name),
+        ] {
+            if rs.contains(&pat) {
+                rs = rs.replace(&pat, &format!("#[repr(C)]\n{}", pat));
+                break;
+            }
+        }
+    }
     for f in exports {
         let has_slice = f.params.iter().any(|p| p.ty.is_byte_slice());
         if !has_slice {
@@ -315,6 +316,25 @@ fn emit_python_bindings(
          _LIB = ctypes.CDLL(str(Path(__file__).with_name(\"{}\")))\n\n",
         lib_name
     );
+    for st in &flat_structs {
+        let flds: Vec<String> = st
+            .fields
+            .iter()
+            .map(|fl| format!("(\"{}\", {})", fl.name, ctypes_type(&fl.ty)))
+            .collect();
+        py.push_str(&format!(
+            "class {}(ctypes.Structure):\n    _fields_ = [{}]\n\n",
+            st.name,
+            flds.join(", ")
+        ));
+    }
+    let py_ctype = |ty: &Type| -> String {
+        if let Some(def) = is_ffi_flat_struct(checked, ty) {
+            def.name.clone()
+        } else {
+            ctypes_type(ty).to_string()
+        }
+    };
     for f in exports {
         let has_slice = f.params.iter().any(|p| p.ty.is_byte_slice());
         let sym = if has_slice {
@@ -326,19 +346,19 @@ fn emit_python_bindings(
         let mut call_args = Vec::new();
         for p in &f.params {
             if p.ty.is_byte_slice() {
-                argtypes.push("ctypes.c_char_p");
-                argtypes.push("ctypes.c_size_t");
+                argtypes.push("ctypes.c_char_p".into());
+                argtypes.push("ctypes.c_size_t".into());
                 call_args.push(format!("bytes({})", p.name));
                 call_args.push(format!("len({})", p.name));
             } else {
-                argtypes.push(ctypes_type(&p.ty));
+                argtypes.push(py_ctype(&p.ty));
                 call_args.push(p.name.clone());
             }
         }
         let ret = if f.ret_type == Type::Unit {
-            "None"
+            "None".into()
         } else {
-            ctypes_type(&f.ret_type)
+            py_ctype(&f.ret_type)
         };
         py.push_str(&format!("_LIB.{}.argtypes = [{}]\n", sym, argtypes.join(", ")));
         py.push_str(&format!("_LIB.{}.restype = {}\n", sym, ret));
@@ -353,85 +373,6 @@ fn emit_python_bindings(
     }
     fs::write(&py_path, py).map_err(|e| e.to_string())?;
     Ok(vec![lib_path, py_path])
-}
-
-fn emit_js_wasm_bindings(
-    checked: &CheckedProgram,
-    stem: &str,
-    out_dir: &Path,
-    exports: &[&Function],
-) -> Result<Vec<PathBuf>, String> {
-    let wasm_path = out_dir.join(format!("{}.wasm", stem));
-    let mjs_path = out_dir.join(format!("{}.mjs", stem));
-    let dts_path = out_dir.join(format!("{}.d.ts", stem));
-
-    let opts = CodegenOptions {
-        target: TargetSpec::Wasm32,
-        release: true,
-        verified: true,
-        emit_rs: None,
-        output_path: wasm_path.clone(),
-    };
-    RustNativeBackend.build(checked, &opts)?;
-
-    let name = capitalize(stem);
-    let mut mjs = format!(
-        "// Auto-generated by `fang bindgen --lang js` (verified Fang WASM ES module)\n\
-         // Compatible with Node, Deno, Bun, browsers, and Cloudflare Workers.\n\
-         export async function load{name}(wasmBytesOrUrl) {{\n\
-           let instance;\n\
-           if (wasmBytesOrUrl instanceof ArrayBuffer || ArrayBuffer.isView(wasmBytesOrUrl)) {{\n\
-             ({{ instance }} = await WebAssembly.instantiate(wasmBytesOrUrl, {{}}));\n\
-           }} else {{\n\
-             const res = await fetch(wasmBytesOrUrl ?? new URL('./{stem}.wasm', import.meta.url));\n\
-             const buf = await res.arrayBuffer();\n\
-             ({{ instance }} = await WebAssembly.instantiate(buf, {{}}));\n\
-           }}\n\
-           return {{\n",
-        name = name,
-        stem = stem
-    );
-    let mut dts = format!(
-        "// Auto-generated by `fang bindgen --lang js`\nexport interface {name}Exports {{\n",
-        name = name
-    );
-    for f in exports {
-        let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-        let call_expr = format!("instance.exports.{}({})", f.name, pnames.join(", "));
-        let body = if f.ret_type == Type::Bool {
-            format!("return Boolean({});", call_expr)
-        } else if f.ret_type == Type::Unit {
-            format!("{};", call_expr)
-        } else {
-            format!("return {};", call_expr)
-        };
-        mjs.push_str(&format!(
-            "    {}({}) {{ {} }},\n",
-            f.name,
-            pnames.join(", "),
-            body
-        ));
-        let ptypes: Vec<String> = f
-            .params
-            .iter()
-            .map(|p| format!("{}: {}", p.name, ts_type(&p.ty)))
-            .collect();
-        dts.push_str(&format!(
-            "  {}({}): {};\n",
-            f.name,
-            ptypes.join(", "),
-            ts_type(&f.ret_type)
-        ));
-    }
-    mjs.push_str("  };\n}\n");
-    dts.push_str(&format!(
-        "}}\nexport function load{name}(wasmBytesOrUrl?: ArrayBuffer | ArrayBufferView | string | URL): Promise<{name}Exports>;\n",
-        name = name
-    ));
-
-    fs::write(&mjs_path, mjs).map_err(|e| e.to_string())?;
-    fs::write(&dts_path, dts).map_err(|e| e.to_string())?;
-    Ok(vec![wasm_path, mjs_path, dts_path])
 }
 
 fn emit_go_bindings(
@@ -464,6 +405,9 @@ fn emit_go_bindings(
                 ));
                 args.push(format!("{}_ptr", p.name));
                 args.push(format!("C.size_t(len({}))", p.name));
+            } else if let Some(def) = is_ffi_flat_struct(checked, &p.ty) {
+                params.push(format!("{} C.{}", p.name, def.name));
+                args.push(p.name.clone());
             } else {
                 params.push(format!("{} {}", p.name, go_type(&p.ty)));
                 args.push(format!("C.{}({})", go_cgo_type(&p.ty), p.name));
@@ -475,6 +419,16 @@ fn emit_go_bindings(
                 "func {}({}) {{\n{}\tC.{}({})\n}}\n\n",
                 gname,
                 params.join(", "),
+                preamble,
+                f.name,
+                args.join(", ")
+            ));
+        } else if let Some(def) = is_ffi_flat_struct(checked, &f.ret_type) {
+            go.push_str(&format!(
+                "func {}({}) C.{} {{\n{}\treturn C.{}({})\n}}\n\n",
+                gname,
+                params.join(", "),
+                def.name,
                 preamble,
                 f.name,
                 args.join(", ")
@@ -598,15 +552,6 @@ fn go_cgo_type(ty: &Type) -> &'static str {
         Type::F64 => "double",
         Type::Bool => "bool",
         _ => "int64_t",
-    }
-}
-
-fn ts_type(ty: &Type) -> &'static str {
-    match ty {
-        Type::I64 | Type::U64 | Type::Usize => "bigint",
-        Type::Bool => "boolean",
-        Type::Unit => "void",
-        _ => "number",
     }
 }
 

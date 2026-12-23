@@ -110,7 +110,9 @@ pub fn parse_version_tuple(v: &str) -> Option<(u64, u64, u64, u64)> {
 /// Return true if `latest` represents a newer release than `current`.
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     match (parse_version_tuple(current), parse_version_tuple(latest)) {
-        (Some(c), Some(l)) => l > c,
+        (Some((cm, cn, cp, cb)), Some((lm, ln, lp, lb))) => {
+            crate::self_hosted::calver_is_newer(cm, cn, cp, cb, lm, ln, lp, lb)
+        }
         _ => latest.trim() != current.trim(),
     }
 }
@@ -229,7 +231,7 @@ pub fn verify_archive_sha256(archive_bytes: &[u8], sha256_file_text: &str) -> Re
         .ok_or_else(|| "empty sha256 checksum file".to_string())?
         .trim()
         .to_ascii_lowercase();
-    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !crate::self_hosted::is_valid_sha256_hex(expected.as_bytes()) {
         return Err(format!("invalid sha256 checksum format: '{}'", expected));
     }
     let actual = sha256_hex(archive_bytes);
@@ -572,7 +574,7 @@ pub fn install_windows_notifier(interval_mins: u32, fang_exe: &Path) -> Result<S
     }
     #[cfg(target_os = "windows")]
     {
-        let clamped = interval_mins.clamp(5, 1440);
+        let clamped = crate::self_hosted::clamp_notifier_interval(interval_mins);
         let dir = windows_notifier_dir()?;
         fs::create_dir_all(&dir)
             .map_err(|e| format!("failed to create '{}': {}", dir.display(), e))?;

@@ -440,3 +440,138 @@ pub(crate) fn check_try_expr(
     ));
     Type::Unit
 }
+
+impl crate::typecheck::TypeChecker {
+    pub(crate) fn check_call(&mut self, callee: &str, args: &[Expr], span: crate::ast::Span) -> Type {
+        if let Some(sp) = self.spec_map.get(callee).cloned() {
+            if !self.in_spec {
+                self.errors.push(Diagnostic::error(
+                    "E0232",
+                    format!(
+                        "spec function '{}' can only be called inside contracts/specs",
+                        callee
+                    ),
+                    span,
+                ));
+            }
+            self.check_args(&sp.params, args, callee, span);
+            return sp.ret_type;
+        }
+
+        if let Some(f) = self.fn_map.get(callee).cloned() {
+            if self.in_spec {
+                self.errors.push(Diagnostic::error(
+                    "E0233",
+                    format!(
+                        "runtime function '{}' cannot be called inside contracts/specs",
+                        callee
+                    ),
+                    span,
+                ));
+            }
+            if let Some(cur) = &self.current_fn {
+                self.call_graph
+                    .entry(cur.name.clone())
+                    .or_default()
+                    .insert(f.name.clone());
+                if cur.name == f.name && cur.attrs.total && !cur.attrs.trusted && !cur.attrs.unproved
+                {
+                    self.errors.push(Diagnostic::error(
+                        "E0234",
+                        format!(
+                            "direct recursion in #[total] function '{}' is not yet supported without a termination measure",
+                            cur.name
+                        ),
+                        span,
+                    ));
+                }
+                let cur_verified = !cur.attrs.trusted && !cur.attrs.unproved;
+                if cur_verified && f.attrs.unproved {
+                    self.errors.push(Diagnostic::error(
+                        "E0235",
+                        format!(
+                            "verified function '{}' cannot call #[unproved] function '{}'",
+                            cur.name, f.name
+                        ),
+                        span,
+                    ));
+                }
+                if f.attrs.trusted {
+                    self.axiom_deps
+                        .entry(cur.name.clone())
+                        .or_default()
+                        .push(f.name.clone());
+                }
+            }
+            self.check_args(&f.params, args, callee, span);
+            return f.ret_type;
+        }
+
+        self.errors.push(Diagnostic::error(
+            "E0236",
+            format!("unknown function '{}'", callee),
+            span,
+        ));
+        for a in args {
+            self.check_expr(a, None);
+        }
+        Type::I64
+    }
+
+    pub(crate) fn check_args(
+        &mut self,
+        params: &[crate::ast::Param],
+        args: &[Expr],
+        callee: &str,
+        span: crate::ast::Span,
+    ) {
+        if params.len() != args.len() {
+            self.errors.push(Diagnostic::error(
+                "E0237",
+                format!(
+                    "function '{}' expects {} arguments, got {}",
+                    callee,
+                    params.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        for (p, a) in params.iter().zip(args.iter()) {
+            let aty = self.check_expr(a, Some(&p.ty));
+            if matches!((&p.ty, &aty), (Type::Slice(pt), Type::Array(at, _)) if pt == at) {
+                continue;
+            }
+            if matches!((&p.ty, &aty), (Type::Slice(pt), Type::Vec(at)) if pt == at) {
+                continue;
+            }
+            if matches!((&p.ty, &aty), (Type::Slice(pt), Type::MutSlice(at)) if pt == at) {
+                continue;
+            }
+            if matches!((&p.ty, &aty), (Type::MutSlice(pt), Type::Array(at, _) | Type::Vec(at)) if pt == at) {
+                if let ExprKind::Var(name) = &a.kind {
+                    if let Some(b) = self.lookup(name) {
+                        if !b.mutable {
+                            self.errors.push(Diagnostic::error(
+                                "E0242",
+                                format!(
+                                    "cannot pass immutable array '{}' as &mut slice (declare with 'let mut')",
+                                    name
+                                ),
+                                a.span,
+                            ));
+                        }
+                    }
+                } else {
+                    self.errors.push(Diagnostic::error(
+                        "E0243",
+                        "cannot pass temporary array literal as &mut slice (bind to 'let mut')",
+                        a.span,
+                    ));
+                }
+                continue;
+            }
+            self.expect_type(&aty, &p.ty, a.span, "function argument");
+        }
+    }
+}

@@ -3,6 +3,124 @@ use std::collections::BTreeMap;
 use crate::ast::{BinOp, Block, Expr, ExprKind, Span, Stmt, Type};
 use crate::formula::{Formula, Term};
 
+/// Synthesize missing loop `invariant { ... }` bounds for failing `while` loops.
+pub(crate) fn repair_missing_loop_invariants(
+    source: &str,
+    checked: &crate::ast::CheckedProgram,
+    report: &crate::VerificationReport,
+) -> Option<(String, Vec<(String, String)>)> {
+    use std::collections::BTreeSet;
+    let target_fns: BTreeSet<&str> = report
+        .failures
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.vc.kind,
+                crate::formula::VcKind::LoopTerminationNonNeg
+                    | crate::formula::VcKind::BoundsCheck
+                    | crate::formula::VcKind::Overflow
+                    | crate::formula::VcKind::LoopInvariantInit
+                    | crate::formula::VcKind::LoopInvariantPreserved
+                    | crate::formula::VcKind::Postcondition
+            )
+        })
+        .map(|f| f.vc.function.as_str())
+        .collect();
+    if target_fns.is_empty() {
+        return None;
+    }
+    let mut edits: Vec<(usize, String, String, String)> = Vec::new();
+    for f in &checked.program.functions {
+        if !target_fns.contains(f.name.as_str()) {
+            continue;
+        }
+        collect_while_inv_edits(source, checked, &f.name, &f.body, &mut edits);
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut patched = source.to_string();
+    let mut patches = Vec::new();
+    for (offset, text, fname, clause) in edits {
+        patched.insert_str(offset, &text);
+        patches.push((fname, clause));
+    }
+    Some((patched, patches))
+}
+
+fn collect_while_inv_edits(
+    source: &str,
+    checked: &crate::ast::CheckedProgram,
+    fn_name: &str,
+    block: &Block,
+    edits: &mut Vec<(usize, String, String, String)>,
+) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::While { cond, invariants, span, body, .. } => {
+                let mut bounds = Vec::new();
+                extract_while_bounds(cond, checked, &mut bounds);
+                let mut missing = Vec::new();
+                for (var_name, ub_str, is_unsigned) in bounds {
+                    let already_bounded = invariants.iter().any(|inv| expr_mentions_var(inv, &var_name));
+                    if !already_bounded {
+                        if is_unsigned {
+                            missing.push(format!("{} <= {}", var_name, ub_str));
+                        } else {
+                            missing.push(format!("0 <= {} && {} <= {}", var_name, var_name, ub_str));
+                        }
+                    }
+                }
+                if !missing.is_empty() {
+                    if let Some(brace_off) = find_while_body_brace_offset(source, *span) {
+                        let clause = format!("invariant {{ {} }}", missing.join(" && "));
+                        edits.push((brace_off, format!("{} ", clause), fn_name.to_string(), clause));
+                    }
+                }
+                collect_while_inv_edits(source, checked, fn_name, body, edits);
+            }
+            Stmt::For { body, .. } => collect_while_inv_edits(source, checked, fn_name, body, edits),
+            _ => {}
+        }
+    }
+}
+
+fn extract_while_bounds(
+    cond: &Expr,
+    checked: &crate::ast::CheckedProgram,
+    out: &mut Vec<(String, String, bool)>,
+) {
+    if let ExprKind::Binary(op, a, b) = &cond.kind {
+        if *op == BinOp::And {
+            extract_while_bounds(a, checked, out);
+            extract_while_bounds(b, checked, out);
+            return;
+        }
+        if matches!(op, BinOp::Lt | BinOp::Le) {
+            if let ExprKind::Var(name) = &a.kind {
+                if let Some(ub) = ast_expr_to_measure(b) {
+                    let is_unsigned = checked.expr_type(a).is_unsigned();
+                    out.push((name.clone(), ub, is_unsigned));
+                }
+            }
+        }
+    }
+}
+
+fn expr_mentions_var(expr: &Expr, name: &str) -> bool {
+    match &expr.kind {
+        ExprKind::Var(v) => v == name,
+        ExprKind::Binary(_, a, b) | ExprKind::Index { base: a, index: b } => {
+            expr_mentions_var(a, name) || expr_mentions_var(b, name)
+        }
+        ExprKind::Unary(_, a) | ExprKind::Len(a) | ExprKind::Cast { expr: a, .. } => {
+            expr_mentions_var(a, name)
+        }
+        _ => false,
+    }
+}
+
 /// Synthesize `decreases { ... }` clauses for `#[total]` functions missing loop measures (`E0231`).
 pub(crate) fn repair_missing_decreases(source: &str) -> Option<(String, Vec<(String, String)>)> {
     let program = crate::parser::parse_source(source).ok()?;

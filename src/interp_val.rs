@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::ast::Type;
+use crate::ast::{BinOp, Type};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -118,4 +118,112 @@ pub(crate) fn check_bounds(val: i128, ty: &Type) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn eval_binary_val(op: &BinOp, lv: Value, rv: Value, ty: &Type) -> Result<Value, String> {
+    match op {
+        BinOp::Add => {
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                Ok(Value::Float(lv.as_float()? + rv.as_float()?))
+            } else {
+                let r = lv.as_int()?.checked_add(rv.as_int()?).ok_or("integer overflow")?;
+                check_bounds(r, ty)?;
+                Ok(Value::Int(r))
+            }
+        }
+        BinOp::Sub => {
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                Ok(Value::Float(lv.as_float()? - rv.as_float()?))
+            } else {
+                let r = lv.as_int()?.checked_sub(rv.as_int()?).ok_or("integer overflow")?;
+                check_bounds(r, ty)?;
+                Ok(Value::Int(r))
+            }
+        }
+        BinOp::Mul => {
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                Ok(Value::Float(lv.as_float()? * rv.as_float()?))
+            } else {
+                let r = lv.as_int()?.checked_mul(rv.as_int()?).ok_or("integer overflow")?;
+                check_bounds(r, ty)?;
+                Ok(Value::Int(r))
+            }
+        }
+        BinOp::Div => {
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                let d = rv.as_float()?;
+                if d == 0.0 {
+                    return Err("float division by zero".into());
+                }
+                Ok(Value::Float(lv.as_float()? / d))
+            } else {
+                let d = rv.as_int()?;
+                if d == 0 {
+                    return Err("division by zero".into());
+                }
+                let r = lv.as_int()?.checked_div(d).ok_or("division overflow")?;
+                check_bounds(r, ty)?;
+                Ok(Value::Int(r))
+            }
+        }
+        BinOp::Mod => {
+            let d = rv.as_int()?;
+            if d == 0 {
+                return Err("modulo by zero".into());
+            }
+            let r = lv.as_int()?.checked_rem(d).ok_or("modulo overflow")?;
+            check_bounds(r, ty)?;
+            Ok(Value::Int(r))
+        }
+        BinOp::BitAnd => Ok(Value::Int(mask_bits(lv.as_int()? & rv.as_int()?, ty))),
+        BinOp::BitOr => Ok(Value::Int(mask_bits(lv.as_int()? | rv.as_int()?, ty))),
+        BinOp::BitXor => Ok(Value::Int(mask_bits(lv.as_int()? ^ rv.as_int()?, ty))),
+        BinOp::Shl => {
+            let sh = rv.as_int()?;
+            let w = ty.bit_width().unwrap_or(64);
+            if sh < 0 || sh >= w {
+                return Err(format!("shift amount {} out of bounds [0, {})", sh, w));
+            }
+            Ok(Value::Int(apply_shl(lv.as_int()?, sh as u32, ty)))
+        }
+        BinOp::Shr => {
+            let sh = rv.as_int()?;
+            let w = ty.bit_width().unwrap_or(64);
+            if sh < 0 || sh >= w {
+                return Err(format!("shift amount {} out of bounds [0, {})", sh, w));
+            }
+            Ok(Value::Int(apply_shr(lv.as_int()?, sh as u32, ty)))
+        }
+        BinOp::Eq => Ok(Value::Bool(lv == rv)),
+        BinOp::Ne => Ok(Value::Bool(lv != rv)),
+        BinOp::Lt => {
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                Ok(Value::Bool(lv.as_float()? < rv.as_float()?))
+            } else {
+                Ok(Value::Bool(lv.as_int()? < rv.as_int()?))
+            }
+        }
+        BinOp::Le => {
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                Ok(Value::Bool(lv.as_float()? <= rv.as_float()?))
+            } else {
+                Ok(Value::Bool(lv.as_int()? <= rv.as_int()?))
+            }
+        }
+        BinOp::Gt => {
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                Ok(Value::Bool(lv.as_float()? > rv.as_float()?))
+            } else {
+                Ok(Value::Bool(lv.as_int()? > rv.as_int()?))
+            }
+        }
+        BinOp::Ge => {
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                Ok(Value::Bool(lv.as_float()? >= rv.as_float()?))
+            } else {
+                Ok(Value::Bool(lv.as_int()? >= rv.as_int()?))
+            }
+        }
+        BinOp::And | BinOp::Or | BinOp::Implies => Ok(Value::Bool(rv.as_bool()?)),
+    }
 }

@@ -91,12 +91,12 @@ Every stage below is written in `#[total]` Fang, formally verified with `verify_
 
 | Flag | Output | Runtime / Target |
 |---|---|---|
-| `--lang c` | `.h` + `.c` | Portable C11 header and implementation (`&[u8]` byte-slices supported) |
+| `--lang c` | `.h` + `.c` | Portable C11 header and implementation (`&[u8]` + flat `struct`s) |
 | `--lang rust` | `.rs` | Drop-in zero-warning native Rust library (`rustc -D warnings`) |
-| `--lang ts` | `.wasm` + `.ts` | Typed WebAssembly module |
-| `--lang js` | `.wasm` + `.mjs` + `.d.ts` | ES module for Node, Deno, Bun, browsers, Cloudflare Workers |
-| `--lang python` | `.dll` / `.so` / `.dylib` + `.py` | Native compiled `cdylib` with `ctypes` wrapper (`bytes`/`bytearray` supported) |
-| `--lang go` | `.h` + `.c` + `.go` | Go `cgo` wrapper (`[]byte` supported) |
+| `--lang ts` | `.wasm` + `.ts` | Direct zero-`rustc` WebAssembly 1.0 module (`&[u8]` `Uint8Array` + flat `struct`s) |
+| `--lang js` | `.wasm` + `.mjs` + `.d.ts` | Direct zero-`rustc` WASM ES module (`&[u8]` `Uint8Array` + flat `struct`s) |
+| `--lang python` | `.dll` / `.so` / `.dylib` + `.py` | Native compiled `cdylib` with `ctypes` wrapper (`bytes` + `ctypes.Structure`) |
+| `--lang go` | `.h` + `.c` + `.go` | Go `cgo` wrapper (`[]byte` + `C.Struct`) |
 | `--lang schema` | `.tools.json` | OpenAI / Anthropic / Gemini / MCP tool schema |
 
 ## Installation & Quick Start

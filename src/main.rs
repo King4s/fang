@@ -433,6 +433,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut emit_rs = false;
     let mut emit_c = false;
     let mut use_c_backend = false;
+    let mut use_wasm_backend = false;
     let mut emit_smt = false;
     let mut solver = SolverMode::Builtin;
 
@@ -458,10 +459,11 @@ fn cmd_build(args: &[String]) -> i32 {
             "--backend" => {
                 i += 1;
                 match args.get(i).map(|s| s.as_str()) {
-                    Some("c") | Some("c11") => use_c_backend = true,
-                    Some("rust") => use_c_backend = false,
+                    Some("c") | Some("c11") => { use_c_backend = true; use_wasm_backend = false; }
+                    Some("wasm") | Some("wasm-direct") => { use_wasm_backend = true; use_c_backend = false; }
+                    Some("rust") => { use_c_backend = false; use_wasm_backend = false; }
                     _ => {
-                        eprintln!("error: --backend expects 'rust' or 'c'");
+                        eprintln!("error: --backend expects 'rust', 'c', or 'wasm'");
                         return 1;
                     }
                 }
@@ -518,7 +520,13 @@ fn cmd_build(args: &[String]) -> i32 {
         println!("Warning: building with --unproved (proof checks skipped, runtime checks retained)");
     }
 
-    let out_path = output.unwrap_or_else(|| default_output_path(&path, &target));
+    let out_path = output.unwrap_or_else(|| {
+        if use_wasm_backend {
+            path.with_extension("wasm")
+        } else {
+            default_output_path(&path, &target)
+        }
+    });
     if emit_c {
         let c_path = out_path.with_extension("c");
         let c_opts = CodegenOptions {
@@ -552,7 +560,9 @@ fn cmd_build(args: &[String]) -> i32 {
         emit_rs: rs_path,
         output_path: out_path,
     };
-    let res = if use_c_backend {
+    let res = if use_wasm_backend {
+        fang::backend_wasm::WasmDirectBackend.build(&checked, &opts)
+    } else if use_c_backend {
         fang::backend_c::CBackend.build(&checked, &opts)
     } else {
         RustNativeBackend.build(&checked, &opts)

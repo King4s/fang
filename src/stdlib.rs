@@ -150,6 +150,60 @@ pub fn slice_fill_i64(buf: &mut [i64], value: i64)
         buf[i] = value;
     }
 }
+
+#[total]
+pub fn slice_starts_with(buf: &[u8], prefix: &[u8]) -> bool {
+    if prefix.len() > buf.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < prefix.len()
+        invariant { i <= prefix.len() && prefix.len() <= buf.len() }
+        decreases { prefix.len() - i }
+    {
+        if buf[i] != prefix[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+#[total]
+pub fn slice_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant { i <= a.len() && a.len() == b.len() }
+        decreases { a.len() - i }
+    {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+#[total]
+pub fn count_byte(buf: &[u8], target: u8) -> usize
+    ensures { result <= buf.len() }
+{
+    let mut count: usize = 0;
+    let mut i: usize = 0;
+    while i < buf.len()
+        invariant { i <= buf.len() && count <= i }
+        decreases { buf.len() - i }
+    {
+        if buf[i] == target {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    count
+}
 "#;
 
 const STD_IO: &str = r#"// Safe I/O wrappers (Fang std/io.fg)

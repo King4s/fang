@@ -31,7 +31,7 @@ USAGE:
     fang batch                 Run high-throughput NDJSON batch worker on stdio
     fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
     fang explain     [file.fg] [--format text|json] [--solver builtin|z3|auto]
-    fang build       [file.fg] [-o <out>] [--backend rust|c] [--emit-c] [--release] [--target <triple>]
+    fang build       [file.fg] [-o <out>] [--backend rust|c|wasm] [--emit-c] [--release] [--target <triple>]
                                [--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
     fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
     fang bindgen     <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>]
