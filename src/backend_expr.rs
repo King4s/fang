@@ -285,7 +285,23 @@ impl<'a> RustEmitter<'a> {
                         parts.push(format!("assert!({});", self.fmt_expr(expr)));
                     }
                 }
-                Stmt::Assume { .. } | Stmt::While { .. } | Stmt::For { .. } => {}
+                Stmt::Assume { .. } => {}
+                Stmt::While { cond, body, .. } => {
+                    parts.push(format!(
+                        "while {} {{ {} }}",
+                        self.fmt_expr(cond),
+                        self.fmt_block_inline(body)
+                    ));
+                }
+                Stmt::For { var, start, end, body, .. } => {
+                    parts.push(format!(
+                        "for {} in ({})..({}) {{ {} }}",
+                        var,
+                        self.fmt_expr(start),
+                        self.fmt_expr(end),
+                        self.fmt_block_inline(body)
+                    ));
+                }
                 Stmt::Break(_) => parts.push("break;".into()),
                 Stmt::Continue(_) => parts.push("continue;".into()),
             }
@@ -298,6 +314,13 @@ impl<'a> RustEmitter<'a> {
 }
 
 fn wrap_atom(expr: &Expr, s: String) -> String {
+    if s.starts_with("unsafe {")
+        || s.starts_with("if ")
+        || s.starts_with("match ")
+        || s.starts_with('{')
+    {
+        return format!("({})", s);
+    }
     match &expr.kind {
         ExprKind::IntLit(_)
         | ExprKind::FloatLit(_)

@@ -108,3 +108,112 @@ pub fn shift_pair(x: u32) -> u32
     let report = verify_program(&checked, SolverMode::Builtin);
     assert!(report.is_ok(), "bitwise bounds failed: {:?}", report.failures);
 }
+
+#[test]
+fn rust_bindgen_nested_while_in_if_and_bare_unsafe_tail_expr() {
+    use std::path::Path;
+    use std::process::Command;
+    use fang::bindgen::generate_bindings;
+
+    let src = r#"
+#[total]
+pub fn is_slash_first(buf: &[u8]) -> bool
+    requires { buf.len() >= 1 }
+{
+    buf[0] == 47
+}
+
+#[total]
+pub fn first_plus_one_is_48(buf: &[u8]) -> bool
+    requires { buf.len() >= 1 && buf[0] < 255 }
+{
+    buf[0] + 1 == 48
+}
+
+#[total]
+pub fn count_in_if(enable: bool, n: u32) -> u32
+    requires { n <= 20 }
+{
+    let mut acc: u32 = 0;
+    if enable {
+        let mut i: u32 = 0;
+        while i < n
+            invariant { i <= n && acc == i }
+            decreases { n - i }
+        {
+            acc = acc + 1;
+            i = i + 1;
+        }
+        for _k in 0..n
+            invariant { acc <= 40 }
+        {
+            if acc < 40 {
+                acc = acc + 1;
+            }
+        }
+    }
+    acc
+}
+
+#[test]
+fn test_nested_and_tail_expr() {
+    let slash = b"/ok";
+    let nope = b"x";
+    assert_eq!(is_slash_first(&slash), true);
+    assert_eq!(is_slash_first(&nope), false);
+    assert_eq!(first_plus_one_is_48(&slash), true);
+    assert_eq!(first_plus_one_is_48(&nope), false);
+    assert_eq!(count_in_if(false, 5), 0);
+    assert_eq!(count_in_if(true, 5), 10);
+}
+"#;
+    let checked = check_source(src).expect("typecheck rust bindgen regressions");
+    let report = verify_program(&checked, SolverMode::Builtin);
+    assert!(report.is_ok(), "verify failed: {:?}", report.failures);
+
+    let interp_res = interp::run_tests(&checked);
+    assert_eq!(interp_res.len(), 1);
+    assert!(interp_res[0].1.is_ok(), "interp test failed: {:?}", interp_res[0].1);
+
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("fang_rust_reg_{}", nanos));
+    let files = generate_bindings(&checked, Path::new("reg.fg"), "rust", &dir).expect("bindgen rust");
+    let rs_path = &files[0];
+
+    let lib_out = Command::new("rustc")
+        .args(["--edition=2021", "--crate-type=lib", "-D", "warnings", "-o"])
+        .arg(dir.join("libreg.rlib"))
+        .arg(rs_path)
+        .output()
+        .expect("rustc lib");
+    assert!(
+        lib_out.status.success(),
+        "rustc lib -D warnings failed:\n{}\nsource:\n{}",
+        String::from_utf8_lossy(&lib_out.stderr),
+        fs::read_to_string(rs_path).unwrap_or_default()
+    );
+
+    let test_bin = dir.join(if cfg!(windows) { "reg_test.exe" } else { "reg_test" });
+    let test_out = Command::new("rustc")
+        .args(["--edition=2021", "--test", "-D", "warnings", "-o"])
+        .arg(&test_bin)
+        .arg(rs_path)
+        .output()
+        .expect("rustc test");
+    assert!(
+        test_out.status.success(),
+        "rustc --test -D warnings failed:\n{}\nsource:\n{}",
+        String::from_utf8_lossy(&test_out.stderr),
+        fs::read_to_string(rs_path).unwrap_or_default()
+    );
+
+    let run_out = Command::new(&test_bin).output().expect("run compiled rust test");
+    assert!(
+        run_out.status.success(),
+        "compiled test binary failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
