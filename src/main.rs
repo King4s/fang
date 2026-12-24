@@ -45,6 +45,8 @@ fn run_cli(args: &[String]) -> i32 {
         "eval" => cli_ai::cmd_eval(&args[1..]),
         "loop" => cli_ai::cmd_loop(&args[1..]),
         "cert" => cli_ai::cmd_cert(&args[1..]),
+        "audit" => cli_ai::cmd_audit(&args[1..]),
+        "contract-diff" => cli_ai::cmd_contract_diff(&args[1..]),
         "batch" => cli_ai::cmd_batch(),
         "test" => cmd_test(&args[1..]),
         "explain" => cli_cmd::cmd_explain(&args[1..]),

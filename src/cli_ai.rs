@@ -587,3 +587,101 @@ pub fn cmd_loop(args: &[String]) -> i32 {
         }
     }
 }
+
+pub fn cmd_audit(args: &[String]) -> i32 {
+    let mut file: Option<std::path::PathBuf> = None;
+    let mut strict = false;
+    let mut json_fmt = false;
+    let mut solver = SolverMode::Builtin;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--strict" => strict = true,
+            "--format" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()).and_then(|s| parse_format(s).ok()) {
+                    Some(fmt) => json_fmt = fmt,
+                    None => { eprintln!("error: --format expects 'text' or 'json'"); return 1; }
+                }
+            }
+            "--solver" => {
+                i += 1;
+                match args.get(i).map(|s| parse_solver(s)) {
+                    Some(Ok(m)) => solver = m,
+                    Some(Err(e)) => { eprintln!("error: {}", e); return 1; }
+                    None => { eprintln!("error: missing value for --solver"); return 1; }
+                }
+            }
+            s if s.starts_with('-') => { eprintln!("error: unknown flag '{}'", s); return 1; }
+            s => file = Some(std::path::PathBuf::from(s)),
+        }
+        i += 1;
+    }
+    let Ok((_, _, checked)) = load_checked(file.as_deref(), json_fmt) else { return 1; };
+    let rep = fang::audit::audit_program(&checked, solver);
+    if json_fmt {
+        println!("{}", rep.to_json().to_json());
+    } else {
+        print!("{}", fang::audit::format_audit_text(&rep));
+    }
+    let ok = if strict { rep.is_strict_clean() } else { rep.is_clean() };
+    if ok { 0 } else { 1 }
+}
+
+pub fn cmd_contract_diff(args: &[String]) -> i32 {
+    let mut paths: Vec<String> = Vec::new();
+    let mut fail_on_regr = false;
+    let mut json_fmt = false;
+    let mut solver = SolverMode::Builtin;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--fail-on-regression" => fail_on_regr = true,
+            "--format" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()).and_then(|s| parse_format(s).ok()) {
+                    Some(fmt) => json_fmt = fmt,
+                    None => { eprintln!("error: --format expects 'text' or 'json'"); return 1; }
+                }
+            }
+            "--solver" => {
+                i += 1;
+                match args.get(i).map(|s| parse_solver(s)) {
+                    Some(Ok(m)) => solver = m,
+                    Some(Err(e)) => { eprintln!("error: {}", e); return 1; }
+                    None => { eprintln!("error: missing value for --solver"); return 1; }
+                }
+            }
+            s if s.starts_with('-') => { eprintln!("error: unknown flag '{}'", s); return 1; }
+            s => paths.push(s.to_string()),
+        }
+        i += 1;
+    }
+    if paths.len() != 2 {
+        eprintln!("error: expected two files\nusage: fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format text|json]");
+        return 1;
+    }
+    let (_, old_checked) = match check_file(Path::new(&paths[0])) {
+        Ok(x) => x,
+        Err((files, diags)) => {
+            if json_fmt { println!("{}", fang::json::diags_to_json(&files, &diags).to_json()); }
+            else { for d in diags { eprint!("{}", d.render_files(&files)); } }
+            return 1;
+        }
+    };
+    let (_, new_checked) = match check_file(Path::new(&paths[1])) {
+        Ok(x) => x,
+        Err((files, diags)) => {
+            if json_fmt { println!("{}", fang::json::diags_to_json(&files, &diags).to_json()); }
+            else { for d in diags { eprint!("{}", d.render_files(&files)); } }
+            return 1;
+        }
+    };
+    let rep = fang::audit::diff_contracts(&old_checked, &new_checked, solver);
+    if json_fmt {
+        println!("{}", rep.to_json().to_json());
+    } else {
+        print!("{}", fang::audit::format_contract_diff_text(&rep));
+    }
+    if fail_on_regr && rep.has_regressions() { 1 } else { 0 }
+}

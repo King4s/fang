@@ -16,6 +16,8 @@
 - Locked version-to-version scorecard: `fang eval [--format json] [--record [file]] [--compare [file]]`
 - Adaptive self-stopping improvement loop: `fang loop (--plan | --judge [--record] | --improve-cmd <cmd>) [--test-cmd <cmd>] [--max-rounds <n>] [--patience <n>] [--budget-secs <n>] [--stop-on-perfect] [--git-guard]`
 - Proof certificate (SHA-256): `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
+- Proof audit (TCB, `assume`, vacuous `requires`, trivial `ensures`): `fang audit [file.fg] [--strict] [--format json]`
+- Semantic contract regression gate: `fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format json]`
 - NDJSON batch worker (stdio): `fang batch`
 - Verify + run `#[test]`: `fang test [file.fg] --format json`
 - Explain APIs & proof status: `fang explain [file.fg] --format json`

@@ -657,3 +657,89 @@ fn expr_has_break(expr: &Expr) -> bool {
         _ => false,
     }
 }
+
+/// Extract deterministic `(type_bounds, requires, ensures)` formulas for a function contract.
+/// When `param_aliases` is provided, parameter `i` is bound to `param_aliases[i]` so semantic
+/// `contract-diff` works seamlessly even across parameter renames.
+pub(crate) fn extract_fn_contract_formulas(
+    checked: &CheckedProgram,
+    f: &Function,
+    param_aliases: Option<&[String]>,
+) -> (Vec<Formula>, Vec<Formula>, Vec<Formula>) {
+    let mut gen = VcGen {
+        checked,
+        vcs: Vec::new(),
+        next_vc_id: 1,
+        fresh_id: 1,
+        current_fn: Some(f),
+        env: HashMap::new(),
+        var_types: HashMap::new(),
+        path_conds: Vec::new(),
+        seq_facts: Vec::new(),
+        result_val: None,
+        spec_depth: 0,
+        terminated: false,
+        loop_stack: Vec::new(),
+    };
+    for c in &checked.program.consts {
+        gen.var_types.insert(c.name.clone(), c.ty.clone());
+        let val = match &c.ty {
+            Type::Bool => {
+                let b = gen.eval_formula(&c.value, false);
+                let atom = Formula::Atom(c.name.clone());
+                gen.path_conds.push(Formula::Implies(Box::new(atom.clone()), Box::new(b.clone())));
+                gen.path_conds.push(Formula::Implies(Box::new(b), Box::new(atom.clone())));
+                SymVal::Bool(atom)
+            }
+            _ => {
+                let t = Term::Var(c.name.clone());
+                gen.assume_type_bounds(&t, &c.ty);
+                let init = gen.eval_expr(&c.value, false);
+                if let SymVal::Int(it) = &init {
+                    if !c.ty.is_seq() {
+                        gen.path_conds.push(Formula::Eq(t.clone(), it.clone()));
+                    } else {
+                        gen.path_conds.push(Formula::Eq(
+                            Term::Len(Box::new(t.clone())),
+                            Term::Len(Box::new(it.clone())),
+                        ));
+                    }
+                }
+                SymVal::Int(t)
+            }
+        };
+        gen.env.insert(c.name.clone(), val);
+    }
+    for (i, p) in f.params.iter().enumerate() {
+        let sym_name = param_aliases
+            .and_then(|a| a.get(i))
+            .map(|s| s.as_str())
+            .unwrap_or(p.name.as_str());
+        gen.var_types.insert(p.name.clone(), p.ty.clone());
+        let val = match &p.ty {
+            Type::Bool => SymVal::Bool(Formula::Atom(sym_name.to_string())),
+            _ => {
+                let t = Term::Var(sym_name.to_string());
+                gen.assume_type_bounds(&t, &p.ty);
+                SymVal::Int(t)
+            }
+        };
+        gen.env.insert(p.name.clone(), val);
+    }
+    if f.ret_type != Type::Unit {
+        gen.result_val = Some(match &f.ret_type {
+            Type::Bool => SymVal::Bool(Formula::Atom("result".into())),
+            _ => {
+                let rt = Term::Var("result".into());
+                gen.assume_type_bounds(&rt, &f.ret_type);
+                SymVal::Int(rt)
+            }
+        });
+    }
+    let mut bounds = gen.path_conds.clone();
+    let reqs: Vec<Formula> = f.requires.iter().map(|r| gen.eval_formula(r, false)).collect();
+    bounds.extend(gen.seq_facts.drain(..));
+    let ens: Vec<Formula> = f.ensures.iter().map(|e| gen.eval_formula(e, false)).collect();
+    bounds.extend(gen.seq_facts.drain(..));
+    (bounds, reqs, ens)
+}

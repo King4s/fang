@@ -28,6 +28,8 @@ USAGE:
                                [--history <file>] [--report <file>] [--format text|json]
     fang cert        <file.fg> [-o <cert.json>] [--solver builtin|z3|auto]
     fang cert        --verify <cert.json>
+    fang audit       [file.fg] [--strict] [--format text|json] [--solver builtin|z3|auto]
+    fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format text|json] [--solver builtin|z3|auto]
     fang batch                 Run high-throughput NDJSON batch worker on stdio
     fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
     fang explain     [file.fg] [--format text|json] [--solver builtin|z3|auto]

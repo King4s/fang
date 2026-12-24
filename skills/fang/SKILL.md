@@ -17,6 +17,8 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang eval [--format json] [--record [file]] [--compare [file]]`
 - `fang loop --plan | --judge [--record] | --improve-cmd <cmd>`
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
+- `fang audit [file.fg] [--strict] [--format json]` (TCB escape hatches, vacuous `requires`, trivial `ensures`, contract coverage)
+- `fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format json]` (semantic SMT contract regression gate)
 - `fang batch` (high-throughput NDJSON stdio worker)
 - `fang test [file.fg] --format json`
 - `fang explain [file.fg] --format json`
