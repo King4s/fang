@@ -181,7 +181,7 @@ pub struct VerificationCondition {
     pub goal: Formula,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SymVal {
     Int(Term),
     Bool(Formula),
@@ -230,7 +230,7 @@ pub fn merge_sym_val(cond: &Formula, t: &SymVal, e: &SymVal) -> SymVal {
     ))
 }
 
-fn extract_root_var(expr: &Expr) -> Option<String> {
+pub(crate) fn extract_root_var(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Var(name) => Some(name.clone()),
         ExprKind::Ref { expr: inner, .. }
@@ -296,7 +296,7 @@ pub fn collect_modified_vars(checked: &CheckedProgram, block: &Block, out: &mut 
     }
 }
 
-fn collect_modified_in_expr(checked: &CheckedProgram, expr: &Expr, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_modified_in_expr(checked: &CheckedProgram, expr: &Expr, out: &mut BTreeSet<String>) {
     match &expr.kind {
         ExprKind::IntLit(_)
         | ExprKind::FloatLit(_)

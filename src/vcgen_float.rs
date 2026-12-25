@@ -192,7 +192,7 @@ impl<'a> VcGen<'a> {
         if *src_ty == Type::F64 && target.is_int() {
             let ft = self.eval_term(inner, check_runtime);
             if check_runtime {
-                if let Some((min, max)) = target.int_bounds() {
+                if let Some((min, max)) = target.int_bounds_for(self.ptr_bits) {
                     let lo_f = self.f64_cmp(BinOp::Ge, ft.clone(), Self::f64_const_term(min as f64));
                     let hi_bound = Self::f64_const_term(max as f64);
                     let hi_f = if (max as f64) as i128 == max {
@@ -211,7 +211,7 @@ impl<'a> VcGen<'a> {
             if let Some(v) = Self::f64_const_val(&ft) {
                 if v.is_finite() {
                     let trunc = v.trunc();
-                    if let Some((min, max)) = target.int_bounds() {
+                    if let Some((min, max)) = target.int_bounds_for(self.ptr_bits) {
                         if trunc >= min as f64
                             && (if (max as f64) as i128 == max {
                                 trunc <= max as f64

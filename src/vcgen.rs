@@ -6,11 +6,19 @@ use crate::formula::SymVal;
 use crate::vcgen_loop::LoopCtx;
 
 pub fn generate_vcs(checked: &CheckedProgram) -> Vec<VerificationCondition> {
+    generate_vcs_with_ptr_bits(checked, 64)
+}
+
+pub fn generate_vcs_with_ptr_bits(
+    checked: &CheckedProgram,
+    ptr_bits: u32,
+) -> Vec<VerificationCondition> {
     let mut gen = VcGen {
         checked,
         vcs: Vec::new(),
         next_vc_id: 1,
         fresh_id: 1,
+        ptr_bits,
         current_fn: None,
         env: HashMap::new(),
         var_types: HashMap::new(),
@@ -38,6 +46,7 @@ pub(crate) struct VcGen<'a> {
     pub(crate) vcs: Vec<VerificationCondition>,
     pub(crate) next_vc_id: usize,
     pub(crate) fresh_id: usize,
+    pub(crate) ptr_bits: u32,
     pub(crate) current_fn: Option<&'a Function>,
     pub(crate) env: HashMap<String, SymVal>,
     pub(crate) var_types: HashMap<String, Type>,
@@ -90,7 +99,7 @@ impl<'a> VcGen<'a> {
     }
 
     fn assume_type_bounds_depth(&mut self, term: &Term, ty: &Type, depth: usize) {
-        if let Some((min, max)) = ty.int_bounds() {
+        if let Some((min, max)) = ty.int_bounds_for(self.ptr_bits) {
             self.path_conds.push(Formula::Ge(term.clone(), Term::Int(min)));
             self.path_conds.push(Formula::Le(term.clone(), Term::Int(max)));
         } else if ty.is_seq() {
@@ -370,15 +379,18 @@ impl<'a> VcGen<'a> {
             Stmt::Break(_) => {
                 if let Some(ctx) = self.loop_stack.last() {
                     let invariants = ctx.invariants.clone();
-                    for inv in &invariants {
-                        let goal = self.eval_formula(inv, false);
-                        self.emit(
-                            VcKind::LoopInvariantPreserved,
-                            "loop invariant holds on break",
-                            inv.span,
-                            goal,
-                        );
-                    }
+                    let loop_depth = ctx.loop_scope_depth;
+                    self.eval_in_loop_scope(loop_depth, |this| {
+                        for inv in &invariants {
+                            let goal = this.eval_formula(inv, false);
+                            this.emit(
+                                VcKind::LoopInvariantPreserved,
+                                "loop invariant holds on break",
+                                inv.span,
+                                goal,
+                            );
+                        }
+                    });
                 }
                 self.terminated = true;
             }
@@ -388,32 +400,35 @@ impl<'a> VcGen<'a> {
                     let decreases = ctx.decreases.clone();
                     let dec_before = ctx.dec_before.clone();
                     let for_next = ctx.for_next.clone();
-                    let saved_var = for_next
-                        .as_ref()
-                        .and_then(|(v, next)| self.env.insert(v.clone(), SymVal::Int(next.clone())));
-                    for inv in &invariants {
-                        let goal = self.eval_formula(inv, false);
-                        self.emit(
-                            VcKind::LoopInvariantPreserved,
-                            "loop invariant is preserved on continue",
-                            inv.span,
-                            goal,
-                        );
-                    }
-                    if let (Some(d), Some(before)) = (&decreases, dec_before) {
-                        let after = self.eval_term(d, false);
-                        self.emit(
-                            VcKind::LoopTerminationDecreases,
-                            "decreases measure strictly decreases on continue",
-                            d.span,
-                            Formula::Lt(after, before),
-                        );
-                    }
-                    if let Some((v, _)) = for_next {
-                        if let Some(old) = saved_var {
-                            self.env.insert(v, old);
+                    let loop_depth = ctx.loop_scope_depth;
+                    self.eval_in_loop_scope(loop_depth, |this| {
+                        let saved_var = for_next
+                            .as_ref()
+                            .and_then(|(v, next)| this.env.insert(v.clone(), SymVal::Int(next.clone())));
+                        for inv in &invariants {
+                            let goal = this.eval_formula(inv, false);
+                            this.emit(
+                                VcKind::LoopInvariantPreserved,
+                                "loop invariant is preserved on continue",
+                                inv.span,
+                                goal,
+                            );
                         }
-                    }
+                        if let (Some(d), Some(before)) = (&decreases, dec_before) {
+                            let after = this.eval_term(d, false);
+                            this.emit(
+                                VcKind::LoopTerminationDecreases,
+                                "decreases measure strictly decreases on continue",
+                                d.span,
+                                Formula::Lt(after, before),
+                            );
+                        }
+                        if let Some((v, _)) = for_next {
+                            if let Some(old) = saved_var {
+                                this.env.insert(v, old);
+                            }
+                        }
+                    });
                 }
                 self.terminated = true;
             }
@@ -434,6 +449,31 @@ impl<'a> VcGen<'a> {
                 let _ = self.eval_expr(expr, true);
             }
         }
+    }
+
+    fn eval_in_loop_scope<R>(&mut self, loop_depth: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved_env = self.env.clone();
+        let saved_types = self.var_types.clone();
+        if loop_depth < self.scope_shadows.len() {
+            for frame in self.scope_shadows[loop_depth..].iter().rev() {
+                for (k, (old_val, old_ty)) in frame {
+                    if let Some(v) = old_val {
+                        self.env.insert(k.clone(), v.clone());
+                    } else {
+                        self.env.remove(k);
+                    }
+                    if let Some(t) = old_ty {
+                        self.var_types.insert(k.clone(), t.clone());
+                    } else {
+                        self.var_types.remove(k);
+                    }
+                }
+            }
+        }
+        let res = f(self);
+        self.env = saved_env;
+        self.var_types = saved_types;
+        res
     }
 
     pub(crate) fn havoc_preserving_seq_len(&mut self, prefix: &str, var: &str, ty: &Type) {
@@ -467,6 +507,7 @@ pub(crate) fn extract_fn_contract_formulas(
         vcs: Vec::new(),
         next_vc_id: 1,
         fresh_id: 1,
+        ptr_bits: 64,
         current_fn: Some(f),
         env: HashMap::new(),
         var_types: HashMap::new(),

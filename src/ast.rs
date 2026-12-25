@@ -137,11 +137,18 @@ pub enum Type {
 }
 
 impl Type {
-    /// Mathematical integer bounds `(min, max)` on 64-bit targets.
-    pub fn int_bounds(&self) -> Option<(i128, i128)> {
+    /// Mathematical integer bounds `(min, max)` for the given pointer width (`32` for WASM, `64` native).
+    pub fn int_bounds_for(&self, ptr_bits: u32) -> Option<(i128, i128)> {
         match self {
             Type::I64 => Some((i64::MIN as i128, i64::MAX as i128)),
-            Type::U64 | Type::Usize => Some((0, u64::MAX as i128)),
+            Type::U64 => Some((0, u64::MAX as i128)),
+            Type::Usize => {
+                if ptr_bits == 32 {
+                    Some((0, u32::MAX as i128))
+                } else {
+                    Some((0, u64::MAX as i128))
+                }
+            }
             Type::I32 => Some((i32::MIN as i128, i32::MAX as i128)),
             Type::U32 => Some((0, u32::MAX as i128)),
             Type::I16 => Some((i16::MIN as i128, i16::MAX as i128)),
@@ -151,15 +158,26 @@ impl Type {
         }
     }
 
-    /// Bit width of integer types (used for shift-bounds verification).
-    pub fn bit_width(&self) -> Option<i128> {
+    /// Mathematical integer bounds `(min, max)` on 64-bit targets.
+    pub fn int_bounds(&self) -> Option<(i128, i128)> {
+        self.int_bounds_for(64)
+    }
+
+    /// Bit width of integer types for the given pointer width (`32` for WASM, `64` native).
+    pub fn bit_width_for(&self, ptr_bits: u32) -> Option<i128> {
         match self {
             Type::U8 => Some(8),
             Type::I16 | Type::U16 => Some(16),
             Type::I32 | Type::U32 => Some(32),
-            Type::I64 | Type::U64 | Type::Usize => Some(64),
+            Type::I64 | Type::U64 => Some(64),
+            Type::Usize => Some(ptr_bits as i128),
             _ => None,
         }
+    }
+
+    /// Bit width of integer types (used for shift-bounds verification).
+    pub fn bit_width(&self) -> Option<i128> {
+        self.bit_width_for(64)
     }
 
     pub fn is_int(&self) -> bool {

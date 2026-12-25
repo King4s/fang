@@ -7,6 +7,7 @@ pub mod backend_wasm;
 mod backend_wasm_emit;
 pub mod batch;
 pub mod bindgen;
+mod bindgen_req;
 mod bindgen_wasm;
 pub mod borrow;
 pub mod cache;
@@ -54,7 +55,7 @@ use std::time::Instant;
 use ast::{CheckedProgram, Diagnostic};
 use backend::{Backend, BuildArtifact, CodegenOptions, RustNativeBackend};
 use prover::{prove_vc, ProofOutcome, SolverMode};
-use vcgen::{generate_vcs, VerificationCondition};
+use vcgen::{generate_vcs, generate_vcs_with_ptr_bits, VerificationCondition};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FnStatus {
@@ -115,8 +116,16 @@ pub fn check_file(
 }
 
 pub fn verify_program(checked: &CheckedProgram, mode: SolverMode) -> VerificationReport {
+    verify_program_with_ptr_bits(checked, mode, 64)
+}
+
+pub fn verify_program_with_ptr_bits(
+    checked: &CheckedProgram,
+    mode: SolverMode,
+    ptr_bits: u32,
+) -> VerificationReport {
     let start = Instant::now();
-    let vcs = generate_vcs(checked);
+    let vcs = generate_vcs_with_ptr_bits(checked, ptr_bits);
     let mut fn_reports: Vec<FnReport> = checked
         .program
         .functions

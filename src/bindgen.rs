@@ -356,13 +356,12 @@ fn emit_python_bindings(
         py.push_str(&format!("_LIB.{}.argtypes = [{}]\n", sym, argtypes.join(", ")));
         py.push_str(&format!("_LIB.{}.restype = {}\n", sym, ret));
         let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-        py.push_str(&format!(
-            "def {}({}):\n    return _LIB.{}({})\n\n",
-            f.name,
-            pnames.join(", "),
-            sym,
-            call_args.join(", ")
-        ));
+        let req_checks = crate::bindgen_req::emit_python_requires(checked, f);
+        py.push_str(&format!("def {}({}):\n", f.name, pnames.join(", ")));
+        for chk in req_checks {
+            py.push_str(&format!("    {}\n", chk));
+        }
+        py.push_str(&format!("    return _LIB.{}({})\n\n", sym, call_args.join(", ")));
     }
     fs::write(&py_path, py).map_err(|e| e.to_string())?;
     Ok(vec![lib_path, py_path])

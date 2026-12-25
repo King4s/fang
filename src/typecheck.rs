@@ -322,6 +322,13 @@ impl TypeChecker {
                 value,
                 span,
             } => {
+                if self.const_map.contains_key(name) {
+                    self.errors.push(Diagnostic::error(
+                        "E0244",
+                        format!("let binding '{}' cannot shadow constant '{}'", name, name),
+                        *span,
+                    ));
+                }
                 if let Some(annotated) = ty {
                     self.validate_type(annotated, *span);
                     let val_ty = self.check_expr(value, Some(annotated));

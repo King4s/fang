@@ -103,19 +103,44 @@ pub fn cmd_repair(args: &[String]) -> i32 {
 }
 
 pub fn cmd_cert(args: &[String]) -> i32 {
-    if args.first().map(|s| s.as_str()) == Some("--verify") {
-        let Some(cert_path) = args.get(1) else {
-            eprintln!("error: missing certificate file\nusage: fang cert --verify <cert.json>");
+    if args.iter().any(|s| s == "--verify") {
+        let mut cert_path: Option<String> = None;
+        let mut reprove = false;
+        let mut solver = SolverMode::Builtin;
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--verify" => {}
+                "--reprove" => reprove = true,
+                "--solver" => {
+                    i += 1;
+                    if let Some(Ok(m)) = args.get(i).map(|s| parse_solver(s)) {
+                        solver = m;
+                    } else {
+                        eprintln!("error: invalid value for --solver");
+                        return 1;
+                    }
+                }
+                s if s.starts_with('-') => {
+                    eprintln!("error: unknown flag '{}'", s);
+                    return 1;
+                }
+                s => cert_path = Some(s.to_string()),
+            }
+            i += 1;
+        }
+        let Some(cert_path) = cert_path else {
+            eprintln!("error: missing certificate file\nusage: fang cert --verify [--reprove] [--solver builtin|z3|auto] <cert.json>");
             return 1;
         };
-        let raw = match fs::read_to_string(cert_path) {
+        let raw = match fs::read_to_string(&cert_path) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("error: failed to read '{}': {}", cert_path, e);
                 return 1;
             }
         };
-        match fang::cert::verify_certificate(&raw) {
+        match fang::cert::verify_certificate_with_reprove(&raw, reprove, solver) {
             Ok(res) => {
                 let valid = res.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
                 println!("{}", res.to_json());
@@ -162,8 +187,13 @@ pub fn cmd_cert(args: &[String]) -> i32 {
         Ok(x) => x,
         Err(code) => return code,
     };
+    let rel_entry = fang::cert::normalize_cert_path(&path_str);
+    let rel_files: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(p, content)| (fang::cert::normalize_cert_path(&p), content))
+        .collect();
     let report = verify_program(&checked, solver);
-    let cert = fang::cert::generate_certificate(&path_str, &files, &checked, &report, solver);
+    let cert = fang::cert::generate_certificate(&rel_entry, &rel_files, &checked, &report, solver);
     let json = cert.to_json();
     if let Some(out) = out_path {
         if let Err(e) = fs::write(&out, &json) {

@@ -55,7 +55,7 @@ impl<'a> VcGen<'a> {
                     let t = self.eval_term(inner, check_runtime);
                     let res = Term::neg(t);
                     if check_runtime {
-                        if let Some((min, max)) = ty.int_bounds() {
+                        if let Some((min, max)) = ty.int_bounds_for(self.ptr_bits) {
                             self.emit(
                                 VcKind::Overflow,
                                 format!("unary negation stays within {} bounds", ty),
@@ -396,9 +396,10 @@ impl<'a> VcGen<'a> {
             ExprKind::Forall { var, lo, hi, body } => {
                 let lo_t = self.eval_term(lo, false);
                 let hi_t = self.eval_term(hi, false);
+                let fresh_var = self.fresh_name(var);
                 let prev = self
                     .env
-                    .insert(var.clone(), SymVal::Int(Term::Var(var.clone())));
+                    .insert(var.clone(), SymVal::Int(Term::Var(fresh_var.clone())));
                 let body_f = self.eval_formula(body, false);
                 if let Some(old) = prev {
                     self.env.insert(var.clone(), old);
@@ -406,7 +407,7 @@ impl<'a> VcGen<'a> {
                     self.env.remove(var);
                 }
                 SymVal::Bool(Formula::Forall {
-                    var: var.clone(),
+                    var: fresh_var,
                     lo: lo_t,
                     hi: hi_t,
                     body: Box::new(body_f),
@@ -429,7 +430,7 @@ impl<'a> VcGen<'a> {
                 }
                 let sel = Term::Select(Box::new(bt), Box::new(it));
                 if check_runtime {
-                    if let Some((min, max)) = ty.int_bounds() {
+                    if let Some((min, max)) = ty.int_bounds_for(self.ptr_bits) {
                         self.seq_facts.push(Formula::Ge(sel.clone(), Term::Int(min)));
                         self.seq_facts.push(Formula::Le(sel.clone(), Term::Int(max)));
                     }
@@ -486,7 +487,7 @@ impl<'a> VcGen<'a> {
                 let bt = self.eval_term(base, check_runtime);
                 let fld = Term::Field(Box::new(bt), field.clone());
                 if check_runtime {
-                    if let Some((min, max)) = ty.int_bounds() {
+                    if let Some((min, max)) = ty.int_bounds_for(self.ptr_bits) {
                         self.seq_facts.push(Formula::Ge(fld.clone(), Term::Int(min)));
                         self.seq_facts.push(Formula::Le(fld.clone(), Term::Int(max)));
                     }
@@ -504,7 +505,7 @@ impl<'a> VcGen<'a> {
                 }
                 let t = self.eval_term(inner, check_runtime);
                 if check_runtime {
-                    if let Some((min, max)) = target.int_bounds() {
+                    if let Some((min, max)) = target.int_bounds_for(self.ptr_bits) {
                         self.emit(
                             VcKind::Overflow,
                             format!("cast to {} stays in bounds [{}, {}]", target, min, max),

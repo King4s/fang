@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{Block, Expr, ExprKind, Span, Stmt};
-use crate::formula::{collect_modified_vars, Formula, SymVal, Term, VcKind};
+use crate::formula::{collect_modified_in_expr, collect_modified_vars, Formula, SymVal, Term, VcKind};
 use crate::vcgen::VcGen;
 
 pub(crate) struct LoopCtx {
@@ -9,6 +9,7 @@ pub(crate) struct LoopCtx {
     pub(crate) decreases: Option<Expr>,
     pub(crate) dec_before: Option<Term>,
     pub(crate) for_next: Option<(String, Term)>,
+    pub(crate) loop_scope_depth: usize,
 }
 
 impl<'a> VcGen<'a> {
@@ -71,6 +72,7 @@ impl<'a> VcGen<'a> {
             decreases: None,
             dec_before: None,
             for_next: Some((var.to_string(), Term::add(i_sym.clone(), Term::Int(1)))),
+            loop_scope_depth: self.scope_shadows.len(),
         });
         let _ = self.eval_block(body);
         self.loop_stack.pop();
@@ -147,8 +149,15 @@ impl<'a> VcGen<'a> {
         }
 
         let mut modified = BTreeSet::new();
+        let mut cond_mods = BTreeSet::new();
+        collect_modified_in_expr(self.checked, cond, &mut cond_mods);
         collect_modified_vars(self.checked, body, &mut modified);
+        modified.extend(cond_mods.iter().cloned());
         let modified: Vec<String> = modified
+            .into_iter()
+            .filter(|v| self.env.contains_key(v))
+            .collect();
+        let cond_mods: Vec<String> = cond_mods
             .into_iter()
             .filter(|v| self.env.contains_key(v))
             .collect();
@@ -186,6 +195,7 @@ impl<'a> VcGen<'a> {
             decreases: decreases.cloned(),
             dec_before: dec_before.clone(),
             for_next: None,
+            loop_scope_depth: self.scope_shadows.len(),
         });
         let _ = self.eval_block(body);
         self.loop_stack.pop();
@@ -227,6 +237,14 @@ impl<'a> VcGen<'a> {
         if !block_has_break(body) {
             let exit_cond = self.eval_formula(cond, false);
             self.path_conds.push(Formula::not(exit_cond));
+        } else if !cond_mods.is_empty() {
+            // Loop may exit via `break` or after a side-effecting `cond` (e.g. `v.pop()`).
+            for var in &cond_mods {
+                if let Some(ty) = self.var_types.get(var).cloned() {
+                    let fresh = self.fresh_sym(&format!("exit_{}", var), &ty);
+                    self.env.insert(var.clone(), fresh);
+                }
+            }
         }
     }
 }

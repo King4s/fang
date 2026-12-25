@@ -37,6 +37,11 @@ fn main() {
 
 fn run_cli(args: &[String]) -> i32 {
     fang::update::cleanup_stale_old_binary();
+    if args.len() >= 2 && matches!(args[1].as_str(), "--help" | "-h") {
+        if cli_cmd::print_subcommand_help(&args[0]) {
+            return 0;
+        }
+    }
     match args[0].as_str() {
         "check" => cmd_check(&args[1..]),
         "repair" => cli_ai::cmd_repair(&args[1..]),
@@ -513,7 +518,12 @@ fn cmd_build(args: &[String]) -> i32 {
     }
 
     if !unproved {
-        let report = verify_program(&checked, solver);
+        let ptr_bits = if use_wasm_backend || matches!(target, TargetSpec::Wasm32) {
+            32
+        } else {
+            64
+        };
+        let report = fang::verify_program_with_ptr_bits(&checked, solver, ptr_bits);
         print_report(&files, &report, false);
         if !report.is_ok() {
             eprintln!("error: build aborted because verification failed (pass --unproved to bypass)");

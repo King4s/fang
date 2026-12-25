@@ -181,27 +181,40 @@ impl<'a> BorrowChecker<'a> {
             ExprKind::Call { callee, args } => {
                 let fn_def = self.checked.fn_map.get(callee).cloned();
                 let mut mut_borrowed: HashSet<String> = HashSet::new();
+                let mut shared_borrowed: HashSet<String> = HashSet::new();
                 for (i, a) in args.iter().enumerate() {
                     let param_ty = fn_def.as_ref().and_then(|f| f.params.get(i)).map(|p| &p.ty);
                     let is_mut_slice = matches!(param_ty, Some(Type::MutSlice(_)));
+                    let is_shared_borrow = matches!(param_ty, Some(Type::Slice(_)))
+                        || matches!(&a.kind, ExprKind::Ref { mutable: false, .. });
                     let is_owned_param = param_ty.is_some_and(|t| t.is_owned_move());
 
                     if is_mut_slice {
-                        let target = match &a.kind {
-                            ExprKind::Ref { expr, .. } => &expr.kind,
-                            other => other,
-                        };
-                        if let ExprKind::Var(v) = target {
-                            if !mut_borrowed.insert(v.clone()) {
+                        if let Some(v) = crate::formula::extract_root_var(a) {
+                            if !mut_borrowed.insert(v.clone()) || shared_borrowed.contains(&v) {
                                 self.errors.push(Diagnostic::error(
                                     "E0261",
                                     format!(
-                                        "cannot borrow '{}' as &mut more than once in the same call to '{}'",
+                                        "cannot borrow '{}' as &mut while already borrowed in call to '{}'",
                                         v, callee
                                     ),
                                     a.span,
                                 ));
                             }
+                        }
+                    } else if is_shared_borrow {
+                        if let Some(v) = crate::formula::extract_root_var(a) {
+                            if mut_borrowed.contains(&v) {
+                                self.errors.push(Diagnostic::error(
+                                    "E0261",
+                                    format!(
+                                        "cannot borrow '{}' as immutable while borrowed as &mut in call to '{}'",
+                                        v, callee
+                                    ),
+                                    a.span,
+                                ));
+                            }
+                            shared_borrowed.insert(v);
                         }
                     }
                     self.check_expr(a, is_owned_param);

@@ -181,7 +181,12 @@ fn compile_rust_source(rust_code: &str, opts: &CodegenOptions) -> Result<BuildAr
 
     let output = cmd
         .output()
-        .map_err(|e| format!("failed to invoke rustc: {}", e))?;
+        .map_err(|e| {
+            format!(
+                "failed to invoke rustc: {} (hint: install Rust from https://rustup.rs or run with 'fang run --interp')",
+                e
+            )
+        })?;
 
     let kept_rs = opts.emit_rs.clone();
     if kept_rs.is_none() {

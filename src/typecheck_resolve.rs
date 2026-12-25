@@ -485,6 +485,21 @@ impl crate::typecheck::TypeChecker {
                         span,
                     ));
                 }
+                if cur.attrs.total
+                    && !cur.attrs.trusted
+                    && !cur.attrs.unproved
+                    && !f.attrs.total
+                    && !f.attrs.trusted
+                {
+                    self.errors.push(Diagnostic::error(
+                        "E0234",
+                        format!(
+                            "#[total] function '{}' cannot call non-#[total] function '{}'",
+                            cur.name, f.name
+                        ),
+                        span,
+                    ));
+                }
                 let cur_verified = !cur.attrs.trusted && !cur.attrs.unproved;
                 if cur_verified && f.attrs.unproved {
                     self.errors.push(Diagnostic::error(

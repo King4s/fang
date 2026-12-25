@@ -196,6 +196,74 @@ pub fn generate_certificate(
     ])
 }
 
+/// Verify a proof certificate and optionally re-run the verifier (`reprove = true`).
+pub fn verify_certificate_with_reprove(
+    cert_json: &str,
+    reprove: bool,
+    solver: SolverMode,
+) -> Result<JsonValue, String> {
+    let res = verify_certificate(cert_json)?;
+    if !reprove {
+        return Ok(res);
+    }
+    let mut valid = res.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut mismatches: Vec<String> = match res.get("mismatches") {
+        Some(JsonValue::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let entry = res.get("entry").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut proved_vcs = get_i64(&res, "proved_vcs").unwrap_or(0);
+    if valid {
+        match crate::check_file(Path::new(&entry)) {
+            Ok((_, checked)) => {
+                let rep = crate::verify_program(&checked, solver);
+                proved_vcs = rep.proved as i64;
+                if !rep.is_ok() {
+                    valid = false;
+                    mismatches.push(format!(
+                        "reprove failed: {} failed, {} unknown out of {} VCs",
+                        rep.failed, rep.unknown, rep.total_vcs
+                    ));
+                }
+            }
+            Err((_, diags)) => {
+                valid = false;
+                let first = diags
+                    .first()
+                    .map(|d| format!("{}: {}", d.code, d.message))
+                    .unwrap_or_else(|| "typecheck failed".into());
+                mismatches.push(format!("reprove failed to check '{}': {}", entry, first));
+            }
+        }
+    }
+    Ok(JsonValue::obj(vec![
+        ("valid", JsonValue::Bool(valid)),
+        ("entry", JsonValue::Str(entry)),
+        ("proved_vcs", JsonValue::Int(proved_vcs)),
+        ("reproved", JsonValue::Bool(true)),
+        (
+            "mismatches",
+            JsonValue::Array(mismatches.into_iter().map(JsonValue::Str).collect()),
+        ),
+    ]))
+}
+
+/// Normalize a file path relative to the current working directory using forward slashes.
+pub fn normalize_cert_path(p: &str) -> String {
+    if stdlib::lookup(p).is_some() {
+        return p.replace('\\', "/");
+    }
+    if let Ok(base) = std::env::current_dir() {
+        if let Ok(rel) = Path::new(p).strip_prefix(&base) {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    p.replace('\\', "/")
+}
+
 /// Verify a serialized proof certificate against current files on disk (and embedded stdlib).
 pub fn verify_certificate(cert_json: &str) -> Result<JsonValue, String> {
     let cert = parse_json(cert_json).map_err(|e| format!("invalid certificate JSON: {}", e))?;

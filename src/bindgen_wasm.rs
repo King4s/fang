@@ -135,13 +135,22 @@ fn emit_js_wrapper_method(checked: &CheckedProgram, f: &Function) -> String {
         let wrapped = js_wrap_return(&f.ret_type, &call);
         format!("{} const __r = {};{} return __r;", pre.join(" "), wrapped, reset)
     };
-    format!("    {}({}) {{ {} }},\n", f.name, pnames.join(", "), body.trim())
+    let reqs = crate::bindgen_req::emit_js_requires(checked, f).join(" ");
+    let req_prefix = if reqs.is_empty() { String::new() } else { format!("{} ", reqs) };
+    format!("    {}({}) {{ {}{} }},\n", f.name, pnames.join(", "), req_prefix, body.trim())
 }
 
 fn build_wasm_file(
     checked: &CheckedProgram,
     wasm_path: &Path,
 ) -> Result<bool, String> {
+    let report = crate::verify_program_with_ptr_bits(checked, crate::prover::SolverMode::Builtin, 32);
+    if !report.is_ok() {
+        return Err(format!(
+            "WASM 32-bit verification failed ({} failed, {} unknown out of {} VCs; note `usize` is 32-bit in WASM)",
+            report.failed, report.unknown, report.total_vcs
+        ));
+    }
     if let Ok(bytes) = compile_to_wasm_bytes(checked) {
         fs::write(wasm_path, bytes).map_err(|e| e.to_string())?;
         return Ok(true); // direct zero-rustc WASM
@@ -215,7 +224,9 @@ pub(crate) fn emit_js_wasm_bindings(
             } else {
                 format!("return {};", js_wrap_return(&f.ret_type, &call_expr))
             };
-            mjs.push_str(&format!("    {}({}) {{ {} }},\n", f.name, pnames.join(", "), body));
+            let reqs = crate::bindgen_req::emit_js_requires(checked, f).join(" ");
+            let req_prefix = if reqs.is_empty() { String::new() } else { format!("{} ", reqs) };
+            mjs.push_str(&format!("    {}({}) {{ {}{} }},\n", f.name, pnames.join(", "), req_prefix, body));
         }
         let ptypes: Vec<String> = f
             .params
