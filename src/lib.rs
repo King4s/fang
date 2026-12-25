@@ -2,6 +2,7 @@ pub mod ast;
 pub mod audit;
 pub mod backend;
 pub mod backend_c;
+mod backend_c_expr;
 mod backend_expr;
 pub mod backend_wasm;
 mod backend_wasm_emit;

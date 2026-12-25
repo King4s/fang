@@ -1,11 +1,13 @@
+use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 
 use crate::ast::{
-    BinOp, Block, CheckedProgram, EnumDef, Expr, ExprKind, Function, MatchPattern, Stmt, StructDef,
-    Type, UnOp,
+    Block, CheckedProgram, EnumDef, Expr, ExprKind, Function, MatchArm, MatchPattern, Stmt,
+    StructDef, Type,
 };
 use crate::backend::{Backend, BuildArtifact, CodegenOptions};
+pub use crate::backend_c_expr::c_type;
 
 /// Portable C11 backend (no `rustc` required to compile the emitted `.c` file).
 pub struct CBackend;
@@ -14,13 +16,7 @@ impl CBackend {
     /// Emit C11 source, returning an error instead of silently substituting `0` for unsupported
     /// Fang constructs (such as `Vec`, `String`, `Try`, or `Forall`).
     pub fn try_emit_source(checked: &CheckedProgram, skip_main: bool) -> Result<String, String> {
-        let mut e = CEmitter {
-            checked,
-            out: String::new(),
-            indent: 0,
-            skip_main,
-            errors: Vec::new(),
-        };
+        let mut e = CEmitter::new(checked, skip_main);
         e.emit_program();
         if !e.errors.is_empty() {
             e.errors.dedup();
@@ -36,13 +32,7 @@ impl Backend for CBackend {
     }
 
     fn emit_source(&self, checked: &CheckedProgram, _opts: &CodegenOptions) -> String {
-        let mut e = CEmitter {
-            checked,
-            out: String::new(),
-            indent: 0,
-            skip_main: false,
-            errors: Vec::new(),
-        };
+        let mut e = CEmitter::new(checked, false);
         e.emit_program();
         e.out
     }
@@ -64,7 +54,6 @@ impl Backend for CBackend {
         }
         fs::write(&c_path, &c_code).map_err(|e| format!("failed to write C file: {}", e))?;
 
-        // Attempt compilation with gcc or clang if available on PATH.
         let cc = ["gcc", "clang"]
             .iter()
             .find(|tool| Command::new(tool).arg("--version").output().is_ok())
@@ -100,21 +89,70 @@ impl Backend for CBackend {
     }
 }
 
-struct CEmitter<'a> {
-    checked: &'a CheckedProgram,
-    out: String,
-    indent: usize,
-    skip_main: bool,
-    errors: Vec<String>,
+pub(crate) struct CEmitter<'a> {
+    pub(crate) checked: &'a CheckedProgram,
+    pub(crate) out: String,
+    pub(crate) indent: usize,
+    pub(crate) skip_main: bool,
+    pub(crate) errors: Vec<String>,
+    pub(crate) scopes: Vec<HashMap<String, String>>,
+    pub(crate) next_id: usize,
 }
 
 impl<'a> CEmitter<'a> {
-    fn line(&mut self, s: &str) {
+    pub(crate) fn new(checked: &'a CheckedProgram, skip_main: bool) -> Self {
+        Self {
+            checked,
+            out: String::new(),
+            indent: 0,
+            skip_main,
+            errors: Vec::new(),
+            scopes: Vec::new(),
+            next_id: 0,
+        }
+    }
+
+    pub(crate) fn line(&mut self, s: &str) {
         for _ in 0..self.indent {
             self.out.push_str("    ");
         }
         self.out.push_str(s);
         self.out.push('\n');
+    }
+
+    pub(crate) fn fresh_tmp(&mut self) -> String {
+        let id = self.next_id;
+        self.next_id += 1;
+        format!("__fang_t{}", id)
+    }
+
+    fn fresh_var(&mut self, name: &str) -> String {
+        let id = self.next_id;
+        self.next_id += 1;
+        format!("__fang_v_{}_{}", name, id)
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn bind_var(&mut self, name: &str, c_name: String) {
+        if let Some(frame) = self.scopes.last_mut() {
+            frame.insert(name.to_string(), c_name);
+        }
+    }
+
+    pub(crate) fn lookup_var(&self, name: &str) -> String {
+        for frame in self.scopes.iter().rev() {
+            if let Some(cn) = frame.get(name) {
+                return cn.clone();
+            }
+        }
+        name.to_string()
     }
 
     fn emit_program(&mut self) {
@@ -123,24 +161,28 @@ impl<'a> CEmitter<'a> {
         self.line("#include <stdbool.h>");
         self.line("#include <stddef.h>");
         self.line("#include <stdio.h>");
+        self.line("#include <stdlib.h>");
+        self.line("#include <string.h>");
         self.line("#include <math.h>");
         self.out.push('\n');
 
         for c in &self.checked.program.consts {
             if let Type::Array(elem, n) = &c.ty {
                 if let ExprKind::ArrayLit(es) = &c.value.kind {
-                    let vals: Vec<String> = es.iter().map(|e| self.fmt_expr(e)).collect();
-                    self.line(&format!("static const {} {}[{}] = {{{}}};", c_type(elem), c.name, n, vals.join(", ")));
+                    let vals: Vec<String> = es.iter().map(|e| self.fmt_const_expr(e)).collect();
+                    let ct = self.c_ty(elem);
+                    self.line(&format!("static const {} {}[{}] = {{{}}};", ct, c.name, n, vals.join(", ")));
                     continue;
                 }
                 if let ExprKind::ByteStr(bytes) = &c.value.kind {
                     let vals: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
-                    self.line(&format!("static const {} {}[{}] = {{{}}};", c_type(elem), c.name, n, vals.join(", ")));
+                    let ct = self.c_ty(elem);
+                    self.line(&format!("static const {} {}[{}] = {{{}}};", ct, c.name, n, vals.join(", ")));
                     continue;
                 }
             }
             let ct = self.c_ty(&c.ty);
-            let cv = self.fmt_expr(&c.value);
+            let cv = self.fmt_const_expr(&c.value);
             self.line(&format!("static const {} {} = {};", ct, c.name, cv));
         }
         for s in &self.checked.program.structs {
@@ -164,12 +206,21 @@ impl<'a> CEmitter<'a> {
         }
     }
 
+    fn emit_field_decl(&mut self, name: &str, ty: &Type) {
+        if let Type::Array(elem, n) = ty {
+            let ct = self.c_ty(elem);
+            self.line(&format!("{} {}[{}];", ct, name, n));
+        } else {
+            let ct = self.c_ty(ty);
+            self.line(&format!("{} {};", ct, name));
+        }
+    }
+
     fn emit_struct(&mut self, s: &StructDef) {
         self.line("typedef struct {");
         self.indent += 1;
         for fld in &s.fields {
-            let ct = self.c_ty(&fld.ty);
-            self.line(&format!("{} {};", ct, fld.name));
+            self.emit_field_decl(&fld.name, &fld.ty);
         }
         self.indent -= 1;
         self.line(&format!("}} {};\n", s.name));
@@ -179,21 +230,23 @@ impl<'a> CEmitter<'a> {
         self.line("typedef struct {");
         self.indent += 1;
         self.line("int tag;");
-        self.line("union {");
-        self.indent += 1;
-        for v in &e.variants {
-            if let Some(ty) = &v.payload {
-                let ct = self.c_ty(ty);
-                self.line(&format!("{} {};", ct, v.name));
+        let has_payload = e.variants.iter().any(|v| v.payload.is_some());
+        if has_payload {
+            self.line("union {");
+            self.indent += 1;
+            for v in &e.variants {
+                if let Some(ty) = &v.payload {
+                    self.emit_field_decl(&v.name, ty);
+                }
             }
+            self.indent -= 1;
+            self.line("} data;");
         }
-        self.indent -= 1;
-        self.line("} data;");
         self.indent -= 1;
         self.line(&format!("}} {};\n", e.name));
     }
 
-    fn c_ty(&mut self, ty: &Type) -> String {
+    pub(crate) fn c_ty(&mut self, ty: &Type) -> String {
         match ty {
             Type::Struct(name) | Type::Enum(name) => name.clone(),
             Type::Vec(_) => {
@@ -203,6 +256,10 @@ impl<'a> CEmitter<'a> {
             Type::String => {
                 self.errors.push("String is not supported by the C11 backend".into());
                 "const char*".into()
+            }
+            Type::Array(_, _) => {
+                self.errors.push("fixed-size array value is not supported directly in this C11 type position".into());
+                "void*".into()
             }
             _ => c_type(ty).to_string(),
         }
@@ -214,305 +271,407 @@ impl<'a> CEmitter<'a> {
         }
         let mut params: Vec<String> = Vec::new();
         for p in &f.params {
-            if p.ty.is_byte_slice() {
-                params.push(format!("const uint8_t* {}", p.name));
-                params.push(format!("size_t {}_len", p.name));
-            } else {
-                let ct = self.c_ty(&p.ty);
-                params.push(format!("{} {}", ct, p.name));
+            match &p.ty {
+                Type::Slice(inner) => {
+                    let ct = self.c_ty(inner);
+                    params.push(format!("const {}* {}", ct, p.name));
+                    params.push(format!("size_t {}_len", p.name));
+                }
+                Type::MutSlice(inner) => {
+                    let ct = self.c_ty(inner);
+                    params.push(format!("{}* {}", ct, p.name));
+                    params.push(format!("size_t {}_len", p.name));
+                }
+                Type::Array(_, _) => {
+                    self.errors.push(format!(
+                        "fixed-size array parameter '{}' in '{}' is not supported by the C11 backend; use a slice &[T] / &mut [T]",
+                        p.name, f.name
+                    ));
+                    params.push(format!("void* {}", p.name));
+                }
+                _ => {
+                    let ct = self.c_ty(&p.ty);
+                    params.push(format!("{} {}", ct, p.name));
+                }
             }
         }
-        let plist = if params.is_empty() {
+        let plist = if params.is_empty() { "void".into() } else { params.join(", ") };
+        let rt = if matches!(f.ret_type, Type::Array(_, _)) {
+            self.errors.push(format!(
+                "fixed-size array return type in '{}' is not supported by the C11 backend",
+                f.name
+            ));
             "void".into()
         } else {
-            params.join(", ")
+            self.c_ty(&f.ret_type)
         };
-        let rt = self.c_ty(&f.ret_type);
         format!("{} {}({})", rt, f.name, plist)
     }
 
     fn emit_fn(&mut self, f: &Function) {
+        self.scopes.clear();
+        self.push_scope();
         let sig = self.fn_sig(f);
         self.line(&format!("{} {{", sig));
         self.indent += 1;
-        self.emit_block(&f.body, f.ret_type != Type::Unit);
+        for p in &f.params {
+            self.bind_var(&p.name, p.name.clone());
+            self.line(&format!("(void){};", p.name));
+            if matches!(p.ty, Type::Slice(_) | Type::MutSlice(_)) {
+                self.line(&format!("(void){}_len;", p.name));
+            }
+        }
+        self.emit_block_into(&f.body, None, f.ret_type != Type::Unit);
         if f.name == "main" {
             self.line("return 0;");
         }
         self.indent -= 1;
         self.line("}\n");
+        self.pop_scope();
     }
 
-    fn emit_block(&mut self, block: &Block, return_tail: bool) {
+    pub(crate) fn emit_decl_zero(&mut self, name: &str, ty: &Type) {
+        match ty {
+            Type::Array(elem, n) => {
+                let ct = self.c_ty(elem);
+                self.line(&format!("{} {}[{}];", ct, name, n));
+                self.line(&format!("memset({}, 0, sizeof({}));", name, name));
+            }
+            Type::Struct(_) | Type::Enum(_) => {
+                let ct = self.c_ty(ty);
+                self.line(&format!("{} {};", ct, name));
+                self.line(&format!("memset(&{}, 0, sizeof({}));", name, name));
+            }
+            Type::Slice(inner) => {
+                let ct = self.c_ty(inner);
+                self.line(&format!("const {}* {} = NULL;", ct, name));
+                self.line(&format!("size_t {}_len = 0;", name));
+            }
+            Type::MutSlice(inner) => {
+                let ct = self.c_ty(inner);
+                self.line(&format!("{}* {} = NULL;", ct, name));
+                self.line(&format!("size_t {}_len = 0;", name));
+            }
+            Type::Unit => {}
+            _ => {
+                let ct = self.c_ty(ty);
+                self.line(&format!("{} {} = 0;", ct, name));
+            }
+        }
+    }
+
+    pub(crate) fn emit_assign_val(&mut self, dst: &str, val_s: &str, ty: &Type) {
+        match ty {
+            Type::Array(_, _) => {
+                self.line(&format!("memcpy({}, {}, sizeof({}));", dst, val_s, dst));
+            }
+            Type::Unit => {
+                if !val_s.is_empty() && val_s != "((void)0)" {
+                    self.line(&format!("{};", val_s));
+                }
+            }
+            _ => {
+                self.line(&format!("{} = {};", dst, val_s));
+            }
+        }
+    }
+
+    pub(crate) fn materialize(&mut self, val_s: String, ty: &Type) -> String {
+        match ty {
+            Type::Unit => val_s,
+            Type::Array(elem, n) => {
+                let tmp = self.fresh_tmp();
+                let ct = self.c_ty(elem);
+                self.line(&format!("{} {}[{}];", ct, tmp, n));
+                self.line(&format!("memcpy({}, {}, sizeof({}));", tmp, val_s, tmp));
+                tmp
+            }
+            _ => {
+                let tmp = self.fresh_tmp();
+                let ct = self.c_ty(ty);
+                self.line(&format!("{} {} = {};", ct, tmp, val_s));
+                tmp
+            }
+        }
+    }
+
+    fn emit_block_into(
+        &mut self,
+        block: &Block,
+        target: Option<(&str, &Type)>,
+        return_tail: bool,
+    ) {
+        self.push_scope();
         for stmt in &block.stmts {
             self.emit_stmt(stmt);
         }
         if let Some(tail) = &block.tail {
-            if let ExprKind::If { cond, then_branch, else_branch } = &tail.kind {
-                if !then_branch.stmts.is_empty()
-                    || else_branch.as_ref().is_some_and(|b| !b.stmts.is_empty())
-                {
-                    self.emit_if(cond, then_branch, else_branch.as_ref(), return_tail);
-                    return;
-                }
+            self.emit_expr_into(tail, target, return_tail);
+        }
+        self.pop_scope();
+    }
+
+    fn emit_expr_into(
+        &mut self,
+        expr: &Expr,
+        target: Option<(&str, &Type)>,
+        return_tail: bool,
+    ) {
+        match &expr.kind {
+            ExprKind::If { cond, then_branch, else_branch } => {
+                self.emit_if_into(cond, then_branch, else_branch.as_ref(), target, return_tail);
             }
-            let s = self.fmt_expr(tail);
-            if return_tail {
-                self.line(&format!("return {};", s));
-            } else {
-                self.line(&format!("{};", s));
+            ExprKind::Match { scrutinee, arms } => {
+                self.emit_match_into(scrutinee, arms, target, return_tail);
+            }
+            _ => {
+                let v = self.eval_expr(expr);
+                if return_tail {
+                    self.line(&format!("return {};", v));
+                } else if let Some((dst, ty)) = target {
+                    self.emit_assign_val(dst, &v, ty);
+                } else if v != "((void)0)" {
+                    self.line(&format!("{};", v));
+                }
             }
         }
     }
 
-    fn emit_if(
+    pub(crate) fn emit_if_into(
         &mut self,
         cond: &Expr,
         then_branch: &Block,
         else_branch: Option<&Block>,
+        target: Option<(&str, &Type)>,
         return_tail: bool,
     ) {
-        let c_s = self.fmt_expr(cond);
+        let c_s = self.eval_expr(cond);
         self.line(&format!("if ({}) {{", c_s));
         self.indent += 1;
-        self.emit_block(then_branch, return_tail);
+        self.emit_block_into(then_branch, target, return_tail);
         self.indent -= 1;
         if let Some(eb) = else_branch {
-            if eb.stmts.is_empty() {
-                if let Some(tail) = &eb.tail {
-                    if let ExprKind::If { cond: c2, then_branch: t2, else_branch: e2 } = &tail.kind {
-                        self.line("} else");
-                        self.emit_if(c2, t2, e2.as_ref(), return_tail);
-                        return;
-                    }
-                }
-            }
             self.line("} else {");
             self.indent += 1;
-            self.emit_block(eb, return_tail);
+            self.emit_block_into(eb, target, return_tail);
             self.indent -= 1;
+            self.line("}");
+        } else {
+            self.line("}");
         }
-        self.line("}");
+    }
+
+    pub(crate) fn emit_match_into(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        target: Option<(&str, &Type)>,
+        return_tail: bool,
+    ) {
+        if arms.is_empty() {
+            return;
+        }
+        let sc_ty = self.checked.expr_type(scrutinee).clone();
+        let sc_expr = self.eval_expr(scrutinee);
+        let sc_tmp = self.materialize(sc_expr, &sc_ty);
+        let total = arms.len();
+        let has_wildcard = arms.iter().any(|a| matches!(a.pattern, MatchPattern::Wildcard));
+        let mut opened = false;
+        for (idx, arm) in arms.iter().enumerate() {
+            let is_last = idx + 1 == total;
+            match &arm.pattern {
+                MatchPattern::Wildcard => {
+                    if opened {
+                        self.line("} else {");
+                    } else {
+                        self.line("{");
+                    }
+                    opened = true;
+                    self.indent += 1;
+                    self.push_scope();
+                    self.emit_expr_into(&arm.body, target, return_tail);
+                    self.pop_scope();
+                    self.indent -= 1;
+                    break;
+                }
+                MatchPattern::Variant { enum_name, variant, binding } => {
+                    let tag = self
+                        .checked
+                        .enum_map
+                        .get(enum_name)
+                        .and_then(|d| d.variants.iter().position(|v| v.name == *variant))
+                        .unwrap_or(0);
+                    let use_else = !has_wildcard && is_last && total > 1;
+                    if use_else {
+                        self.line("} else {");
+                    } else if opened {
+                        self.line(&format!("}} else if ({}.tag == {}) {{", sc_tmp, tag));
+                    } else {
+                        self.line(&format!("if ({}.tag == {}) {{", sc_tmp, tag));
+                    }
+                    opened = true;
+                    self.indent += 1;
+                    self.push_scope();
+                    if let Some(b) = binding {
+                        let pty = self
+                            .checked
+                            .enum_map
+                            .get(enum_name)
+                            .and_then(|d| d.variants.iter().find(|v| v.name == *variant))
+                            .and_then(|v| v.payload.clone())
+                            .unwrap_or(Type::I64);
+                        let c_b = self.fresh_var(b);
+                        let src = format!("{}.data.{}", sc_tmp, variant);
+                        if let Type::Array(elem, n) = &pty {
+                            let ct = self.c_ty(elem);
+                            self.line(&format!("{} {}[{}];", ct, c_b, n));
+                            self.line(&format!("memcpy({}, {}, sizeof({}));", c_b, src, c_b));
+                        } else {
+                            let ct = self.c_ty(&pty);
+                            self.line(&format!("{} {} = {};", ct, c_b, src));
+                        }
+                        self.line(&format!("(void){};", c_b));
+                        self.bind_var(b, c_b);
+                    }
+                    self.emit_expr_into(&arm.body, target, return_tail);
+                    self.pop_scope();
+                    self.indent -= 1;
+                }
+            }
+        }
+        if opened {
+            if return_tail && !has_wildcard && total == 1 {
+                self.line("} else {");
+                self.indent += 1;
+                self.line("abort();");
+                self.indent -= 1;
+            }
+            self.line("}");
+        }
     }
 
     fn emit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Let { name, ty, value, .. } => {
                 let t = ty.as_ref().unwrap_or_else(|| self.checked.expr_type(value)).clone();
-                if let Type::Array(elem, n) = &t {
-                    if let ExprKind::ArrayLit(es) = &value.kind {
-                        let vals: Vec<String> = es.iter().map(|e| self.fmt_expr(e)).collect();
+                match &t {
+                    Type::Array(elem, n) => {
+                        let vals = self.eval_array_init(value);
+                        let c_name = self.fresh_var(name);
                         let ct = self.c_ty(elem);
-                        self.line(&format!("{} {}[{}] = {{{}}};", ct, name, n, vals.join(", ")));
-                        return;
+                        if let Some(elems) = vals {
+                            self.line(&format!("{} {}[{}] = {{{}}};", ct, c_name, n, elems.join(", ")));
+                        } else {
+                            let src = self.eval_expr(value);
+                            self.line(&format!("{} {}[{}];", ct, c_name, n));
+                            self.line(&format!("memcpy({}, {}, sizeof({}));", c_name, src, c_name));
+                        }
+                        self.line(&format!("(void){};", c_name));
+                        self.bind_var(name, c_name);
                     }
-                    if let ExprKind::ByteStr(bytes) = &value.kind {
-                        let vals: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
-                        let ct = self.c_ty(elem);
-                        self.line(&format!("{} {}[{}] = {{{}}};", ct, name, n, vals.join(", ")));
-                        return;
+                    Type::Slice(inner) => {
+                        let (ptr, len) = self.eval_slice_arg(value);
+                        let c_name = self.fresh_var(name);
+                        let ct = self.c_ty(inner);
+                        self.line(&format!("const {}* {} = {};", ct, c_name, ptr));
+                        self.line(&format!("size_t {}_len = {};", c_name, len));
+                        self.line(&format!("(void){}; (void){}_len;", c_name, c_name));
+                        self.bind_var(name, c_name);
+                    }
+                    Type::Unit => {
+                        let v = self.eval_expr(value);
+                        if v != "((void)0)" {
+                            self.line(&format!("{};", v));
+                        }
+                    }
+                    _ => {
+                        let val_s = self.eval_expr(value);
+                        let c_name = self.fresh_var(name);
+                        let ct = self.c_ty(&t);
+                        self.line(&format!("{} {} = {};", ct, c_name, val_s));
+                        self.line(&format!("(void){};", c_name));
+                        self.bind_var(name, c_name);
                     }
                 }
-                let ct = self.c_ty(&t);
-                let val_s = self.fmt_expr(value);
-                self.line(&format!("{} {} = {};", ct, name, val_s));
-                self.line(&format!("(void){};", name));
             }
             Stmt::Assign { name, value, .. } => {
-                let v_s = self.fmt_expr(value);
-                self.line(&format!("{} = {};", name, v_s));
+                let val_ty = self.checked.expr_type(value).clone();
+                let v_s = self.eval_expr(value);
+                let c_name = self.lookup_var(name);
+                self.emit_assign_val(&c_name, &v_s, &val_ty);
             }
             Stmt::IndexAssign { target, index, value, .. } => {
-                let i_s = self.fmt_expr(index);
-                let v_s = self.fmt_expr(value);
-                self.line(&format!("{}[{}] = {};", target, i_s, v_s));
+                let val_ty = self.checked.expr_type(value).clone();
+                let v_s = self.eval_expr(value);
+                let v_tmp = self.materialize(v_s, &val_ty);
+                let i_s = self.eval_expr(index);
+                let c_target = self.lookup_var(target);
+                let dst = format!("{}[{}]", c_target, i_s);
+                self.emit_assign_val(&dst, &v_tmp, &val_ty);
             }
             Stmt::FieldAssign { target, field, value, .. } => {
-                let v_s = self.fmt_expr(value);
-                self.line(&format!("{}.{} = {};", target, field, v_s));
+                let val_ty = self.checked.expr_type(value).clone();
+                let v_s = self.eval_expr(value);
+                let c_target = self.lookup_var(target);
+                let dst = format!("{}.{}", c_target, field);
+                self.emit_assign_val(&dst, &v_s, &val_ty);
             }
             Stmt::For { var, start, end, body, .. } => {
-                let s = self.fmt_expr(start);
-                let e = self.fmt_expr(end);
-                self.line(&format!("for (int64_t {v} = {s}; {v} < {e}; {v}++) {{", v = var));
+                let s_ty = self.checked.expr_type(start).clone();
+                let s_expr = self.eval_expr(start);
+                let s_tmp = self.materialize(s_expr, &s_ty);
+                let e_ty = self.checked.expr_type(end).clone();
+                let e_expr = self.eval_expr(end);
+                let e_tmp = self.materialize(e_expr, &e_ty);
+                self.push_scope();
+                let c_var = self.fresh_var(var);
+                self.bind_var(var, c_var.clone());
+                self.line(&format!(
+                    "for (int64_t {v} = (int64_t)({s}); {v} < (int64_t)({e}); {v}++) {{",
+                    v = c_var,
+                    s = s_tmp,
+                    e = e_tmp
+                ));
                 self.indent += 1;
-                self.emit_block(body, false);
+                self.line(&format!("(void){};", c_var));
+                self.emit_block_into(body, None, false);
                 self.indent -= 1;
                 self.line("}");
+                self.pop_scope();
             }
             Stmt::While { cond, body, .. } => {
-                let c_s = self.fmt_expr(cond);
-                self.line(&format!("while ({}) {{", c_s));
+                self.line("while (1) {");
                 self.indent += 1;
-                self.emit_block(body, false);
+                let c_s = self.eval_expr(cond);
+                self.line(&format!("if (!({})) break;", c_s));
+                self.emit_block_into(body, None, false);
                 self.indent -= 1;
                 self.line("}");
             }
             Stmt::Break(_) => self.line("break;"),
             Stmt::Continue(_) => self.line("continue;"),
             Stmt::Return { value: Some(v), .. } => {
-                let v_s = self.fmt_expr(v);
-                self.line(&format!("return {};", v_s));
+                self.emit_expr_into(v, None, true);
             }
             Stmt::Return { value: None, .. } => self.line("return;"),
             Stmt::Print { expr, newline, .. } => {
-                let fmt = match self.checked.expr_type(expr) {
-                    Type::F64 => "%f",
-                    Type::Str | Type::String => "%s",
-                    Type::Bool => "%d",
-                    _ => "%lld",
-                };
+                let ty = self.checked.expr_type(expr).clone();
+                let e_s = self.eval_expr(expr);
                 let nl = if *newline { "\\n" } else { "" };
-                let e_s = self.fmt_expr(expr);
-                if self.checked.expr_type(expr).is_int() {
-                    self.line(&format!("printf(\"{}{}\", (long long)({}));", fmt, nl, e_s));
-                } else {
-                    self.line(&format!("printf(\"{}{}\", {});", fmt, nl, e_s));
+                match ty {
+                    Type::F64 => self.line(&format!("printf(\"%f{}\", {});", nl, e_s)),
+                    Type::Str | Type::String => self.line(&format!("printf(\"%s{}\", {});", nl, e_s)),
+                    Type::Bool => {
+                        self.line(&format!("printf(\"%s{}\", ({}) ? \"true\" : \"false\");", nl, e_s));
+                    }
+                    Type::U64 | Type::Usize => {
+                        self.line(&format!("printf(\"%llu{}\", (unsigned long long)({}));", nl, e_s));
+                    }
+                    _ => self.line(&format!("printf(\"%lld{}\", (long long)({}));", nl, e_s)),
                 }
             }
-            Stmt::Expr(e) => {
-                if let ExprKind::If { cond, then_branch, else_branch } = &e.kind {
-                    self.emit_if(cond, then_branch, else_branch.as_ref(), false);
-                } else {
-                    let e_s = self.fmt_expr(e);
-                    self.line(&format!("{};", e_s));
-                }
-            }
+            Stmt::Expr(e) => self.emit_expr_into(e, None, false),
             Stmt::Assert { .. } | Stmt::Assume { .. } => {}
         }
-    }
-
-    fn fmt_expr(&mut self, expr: &Expr) -> String {
-        match &expr.kind {
-            ExprKind::IntLit(n) => {
-                if *n > i64::MAX as i128 {
-                    format!("{}ULL", n)
-                } else {
-                    format!("{}LL", n)
-                }
-            }
-            ExprKind::FloatLit(s) => s.clone(),
-            ExprKind::BoolLit(b) => b.to_string(),
-            ExprKind::StrLit(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
-            ExprKind::Var(n) => n.clone(),
-            ExprKind::Ref { expr: inner, .. } => self.fmt_expr(inner),
-            ExprKind::Unary(UnOp::Neg, a) => format!("(-({}))", self.fmt_expr(a)),
-            ExprKind::Unary(UnOp::Not, a) => format!("(!({}))", self.fmt_expr(a)),
-            ExprKind::Binary(op, a, b) => {
-                let l = self.fmt_expr(a);
-                let r = self.fmt_expr(b);
-                if *op == BinOp::Implies {
-                    format!("((!({})) || ({}))", l, r)
-                } else if *op == BinOp::Mod && *self.checked.expr_type(a) == Type::F64 {
-                    format!("fmod({}, {})", l, r)
-                } else {
-                    format!("(({}) {} ({}))", l, op, r)
-                }
-            }
-            ExprKind::If { cond, then_branch, else_branch } => {
-                let c = self.fmt_expr(cond);
-                let th = then_branch.tail.as_ref().map(|t| self.fmt_expr(t)).unwrap_or_else(|| "0".into());
-                let el = else_branch
-                    .as_ref()
-                    .and_then(|b| b.tail.as_ref())
-                    .map(|t| self.fmt_expr(t))
-                    .unwrap_or_else(|| "0".into());
-                format!("(({}) ? ({}) : ({}))", c, th, el)
-            }
-            ExprKind::Call { callee, args } => {
-                if callee == "sqrt_f64" && args.len() == 1 {
-                    return format!("sqrt({})", self.fmt_expr(&args[0]));
-                }
-                if matches!(callee.as_str(), "vec_new" | "str_from" | "str_concat" | "str_len" | "read_line" | "fs_read" | "fs_write" | "read_i64") {
-                    self.errors.push(format!("builtin '{}' is not supported by the C11 backend", callee));
-                }
-                let a: Vec<String> = args.iter().map(|e| self.fmt_expr(e)).collect();
-                format!("{}({})", callee, a.join(", "))
-            }
-            ExprKind::StructLit { name, fields } => {
-                let inits: Vec<String> = fields
-                    .iter()
-                    .map(|(k, v)| format!(".{} = {}", k, self.fmt_expr(v)))
-                    .collect();
-                format!("(({}){{ {} }})", name, inits.join(", "))
-            }
-            ExprKind::Index { base, index } => format!("{}[{}]", self.fmt_expr(base), self.fmt_expr(index)),
-            ExprKind::Len(base) => format!("{}_len", self.fmt_expr(base)),
-            ExprKind::MethodCall { receiver, method, .. } if method == "len" => {
-                format!("{}_len", self.fmt_expr(receiver))
-            }
-            ExprKind::FieldAccess { base, field } => format!("{}.{}", self.fmt_expr(base), field),
-            ExprKind::Cast { expr: inner, ty } => format!("(({})({}))", c_type(ty), self.fmt_expr(inner)),
-            ExprKind::EnumLit { enum_name, variant, payload, .. } => {
-                let tag = self
-                    .checked
-                    .enum_map
-                    .get(enum_name)
-                    .and_then(|d| d.variants.iter().position(|v| v.name == *variant))
-                    .unwrap_or(0);
-                match payload {
-                    Some(p) => format!("(({}){{ .tag = {}, .data = {{ .{} = {} }} }})", enum_name, tag, variant, self.fmt_expr(p)),
-                    None => format!("(({}){{ .tag = {} }})", enum_name, tag),
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                let sc = self.fmt_expr(scrutinee);
-                let mut out = String::from("0");
-                for arm in arms.iter().rev() {
-                    let body = self.fmt_expr(&arm.body);
-                    match &arm.pattern {
-                        MatchPattern::Wildcard => out = body,
-                        MatchPattern::Variant { enum_name, variant, .. } => {
-                            let tag = self
-                                .checked
-                                .enum_map
-                                .get(enum_name)
-                                .and_then(|d| d.variants.iter().position(|v| v.name == *variant))
-                                .unwrap_or(0);
-                            out = format!("((({}).tag == {}) ? ({}) : ({}))", sc, tag, body, out);
-                        }
-                    }
-                }
-                out
-            }
-            ExprKind::MethodCall { method, .. } => {
-                self.errors.push(format!("method '.{}()' is not supported by the C11 backend", method));
-                "0".into()
-            }
-            ExprKind::Try(_) => {
-                self.errors.push("'?' operator is not supported by the C11 backend".into());
-                "0".into()
-            }
-            ExprKind::ArrayLit(_) | ExprKind::ByteStr(_) => {
-                self.errors.push("inline array/byte-string literal is not supported in this C11 expression context".into());
-                "0".into()
-            }
-            ExprKind::Forall { .. } => {
-                self.errors.push("'forall' is not supported by the C11 backend".into());
-                "0".into()
-            }
-            ExprKind::Result => {
-                self.errors.push("'result' cannot be emitted in C11 code".into());
-                "0".into()
-            }
-        }
-    }
-}
-
-pub fn c_type(ty: &Type) -> &'static str {
-    match ty {
-        Type::I64 => "int64_t",
-        Type::U64 => "uint64_t",
-        Type::I32 => "int32_t",
-        Type::U32 => "uint32_t",
-        Type::I16 => "int16_t",
-        Type::U16 => "uint16_t",
-        Type::U8 => "uint8_t",
-        Type::Usize => "size_t",
-        Type::F64 => "double",
-        Type::Bool => "bool",
-        Type::Str | Type::String => "const char*",
-        Type::Unit => "void",
-        _ => "int64_t",
     }
 }

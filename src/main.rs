@@ -542,14 +542,13 @@ fn cmd_build(args: &[String]) -> i32 {
     });
     if emit_c {
         let c_path = out_path.with_extension("c");
-        let c_opts = CodegenOptions {
-            target: target.clone(),
-            release,
-            verified: !unproved,
-            emit_rs: Some(c_path.clone()),
-            output_path: out_path.clone(),
+        let c_src = match fang::backend_c::CBackend::try_emit_source(&checked, false) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return 1;
+            }
         };
-        let c_src = fang::backend_c::CBackend.emit_source(&checked, &c_opts);
         if let Err(e) = fs::write(&c_path, c_src) {
             eprintln!("error: failed to write {}: {}", c_path.display(), e);
             return 1;
