@@ -542,7 +542,7 @@ fn cmd_build(args: &[String]) -> i32 {
     });
     if emit_c {
         let c_path = out_path.with_extension("c");
-        let c_src = match fang::backend_c::CBackend::try_emit_source(&checked, false) {
+        let c_src = match fang::backend_c::CBackend::try_emit_source_checked(&checked, false, unproved) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("error: {}", e);

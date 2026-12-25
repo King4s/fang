@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use crate::ast::{BinOp, Expr, ExprKind, Type, UnOp};
 use crate::backend_c::CEmitter;
 
@@ -156,7 +157,143 @@ pub(crate) fn expr_may_have_effects(expr: &Expr) -> bool {
     }
 }
 
+pub(crate) fn is_c_reserved_or_stdlib(name: &str) -> bool {
+    matches!(
+        name,
+        "auto" | "break" | "case" | "char" | "const" | "continue" | "default" | "do" | "double"
+        | "else" | "enum" | "extern" | "float" | "for" | "goto" | "if" | "inline" | "int" | "long"
+        | "register" | "restrict" | "return" | "short" | "signed" | "sizeof" | "static" | "struct"
+        | "switch" | "typedef" | "union" | "unsigned" | "void" | "volatile" | "while" | "bool"
+        | "true" | "false" | "NULL" | "EOF" | "_Bool" | "_Complex" | "_Generic" | "_Static_assert"
+        | "_Alignas" | "_Alignof" | "_Atomic" | "_Imaginary" | "_Noreturn" | "_Thread_local"
+        | "abs" | "labs" | "llabs" | "div" | "ldiv" | "exit" | "abort" | "free" | "malloc"
+        | "calloc" | "realloc" | "atoi" | "atol" | "atof" | "rand" | "srand" | "system" | "getenv"
+        | "qsort" | "bsearch" | "printf" | "fprintf" | "sprintf" | "snprintf" | "puts" | "getchar"
+        | "putchar" | "fopen" | "fclose" | "remove" | "rename" | "memcpy" | "memmove" | "memset"
+        | "memcmp" | "strlen" | "strcmp" | "strcpy" | "strncpy" | "sqrt" | "fmod" | "sin" | "cos"
+        | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" | "log" | "log10" | "pow" | "ceil"
+        | "floor" | "fabs" | "round" | "trunc" | "isnan" | "isinf" | "min" | "max" | "index"
+        | "rindex" | "time" | "clock" | "link" | "unlink" | "read" | "write" | "open" | "close"
+    )
+}
+
+pub(crate) fn fmt_val_eq_c(ty: &Type, a: &str, b: &str) -> String {
+    match ty {
+        Type::Struct(name) | Type::Enum(name) => format!("__fang_eq_{}({}, {})", name, a, b),
+        _ => format!("(({}) == ({}))", a, b),
+    }
+}
+
 impl<'a> CEmitter<'a> {
+    pub(crate) fn c_fn_name(&self, name: &str) -> String {
+        if name == "main" {
+            return "main".into();
+        }
+        let is_pub = self.checked.fn_map.get(name).is_some_and(|f| f.is_pub);
+        if is_pub && (self.skip_main || !is_c_reserved_or_stdlib(name)) {
+            name.to_string()
+        } else {
+            format!("__fang_fn_{}", name)
+        }
+    }
+
+    pub(crate) fn lookup_slice_len(&self, base_c: &str) -> String {
+        self.slice_lens
+            .get(base_c)
+            .cloned()
+            .unwrap_or_else(|| format!("{}_len", base_c))
+    }
+
+    pub(crate) fn emit_sorted_types_and_eq_helpers(&mut self) {
+        let mut s_map = HashMap::new();
+        let mut e_map = HashMap::new();
+        let mut all_names = Vec::new();
+        for s in &self.checked.program.structs {
+            s_map.insert(s.name.as_str(), s);
+            all_names.push(s.name.as_str());
+        }
+        for e in &self.checked.program.enums {
+            e_map.insert(e.name.as_str(), e);
+            all_names.push(e.name.as_str());
+        }
+        fn collect_dep<'b>(ty: &'b Type, out: &mut Vec<&'b str>) {
+            match ty {
+                Type::Array(inner, _) => collect_dep(inner, out),
+                Type::Struct(n) | Type::Enum(n) => out.push(n.as_str()),
+                _ => {}
+            }
+        }
+        fn visit<'b>(
+            name: &'b str,
+            s_map: &HashMap<&'b str, &'b crate::ast::StructDef>,
+            e_map: &HashMap<&'b str, &'b crate::ast::EnumDef>,
+            visiting: &mut HashSet<&'b str>,
+            visited: &mut HashSet<&'b str>,
+            order: &mut Vec<&'b str>,
+        ) {
+            if visited.contains(name) || !visiting.insert(name) {
+                return;
+            }
+            let mut deps = Vec::new();
+            if let Some(s) = s_map.get(name) {
+                for f in &s.fields { collect_dep(&f.ty, &mut deps); }
+            } else if let Some(e) = e_map.get(name) {
+                for v in &e.variants {
+                    if let Some(p) = &v.payload { collect_dep(p, &mut deps); }
+                }
+            }
+            for d in deps { visit(d, s_map, e_map, visiting, visited, order); }
+            visiting.remove(name);
+            visited.insert(name);
+            order.push(name);
+        }
+        let (mut visiting, mut visited, mut order) = (HashSet::new(), HashSet::new(), Vec::new());
+        for n in all_names { visit(n, &s_map, &e_map, &mut visiting, &mut visited, &mut order); }
+        for name in &order {
+            if let Some(s) = s_map.get(name) { self.emit_struct(s); }
+            else if let Some(e) = e_map.get(name) { self.emit_enum(e); }
+        }
+        for name in &order {
+            self.line(&format!("static inline bool __fang_eq_{n}({n} a, {n} b) {{", n = name));
+            self.indent += 1;
+            self.line("(void)a; (void)b;");
+            if let Some(s) = s_map.get(name) {
+                for f in &s.fields {
+                    let fa = format!("a.{}", f.name);
+                    let fb = format!("b.{}", f.name);
+                    if let Type::Array(elem, len) = &f.ty {
+                        let eq = fmt_val_eq_c(elem, &format!("{}[__i]", fa), &format!("{}[__i]", fb));
+                        self.line(&format!("for (size_t __i = 0; __i < {len}ULL; __i++) {{ if (!({eq})) return false; }}"));
+                    } else {
+                        self.line(&format!("if (!({})) return false;", fmt_val_eq_c(&f.ty, &fa, &fb)));
+                    }
+                }
+                self.line("return true;");
+            } else if let Some(e) = e_map.get(name) {
+                self.line("if (a.tag != b.tag) return false;");
+                for (tag, v) in e.variants.iter().enumerate() {
+                    if let Some(pty) = &v.payload {
+                        let va = format!("a.data.{}", v.name);
+                        let vb = format!("b.data.{}", v.name);
+                        self.line(&format!("if (a.tag == {}) {{", tag));
+                        self.indent += 1;
+                        if let Type::Array(elem, len) = pty {
+                            let eq = fmt_val_eq_c(elem, &format!("{}[__i]", va), &format!("{}[__i]", vb));
+                            self.line(&format!("for (size_t __i = 0; __i < {len}ULL; __i++) {{ if (!({eq})) return false; }}"));
+                        } else {
+                            self.line(&format!("if (!({})) return false;", fmt_val_eq_c(pty, &va, &vb)));
+                        }
+                        self.indent -= 1;
+                        self.line("}");
+                    }
+                }
+                self.line("return true;");
+            }
+            self.indent -= 1;
+            self.line("}\n");
+        }
+    }
+
     pub(crate) fn eval_array_init(&mut self, value: &Expr) -> Option<Vec<String>> {
         match &value.kind {
             ExprKind::ArrayLit(es) => {
@@ -191,7 +328,8 @@ impl<'a> CEmitter<'a> {
             }
             Type::Slice(_) | Type::MutSlice(_) => {
                 let base = self.eval_expr(inner);
-                (base.clone(), format!("{}_len", base))
+                let len = self.lookup_slice_len(&base);
+                (base, len)
             }
             _ => {
                 let base = self.eval_expr(inner);
@@ -264,15 +402,30 @@ impl<'a> CEmitter<'a> {
                 }
             }
             ExprKind::Index { base, index } => {
+                let bty = self.checked.expr_type(base).clone();
                 let b_s = self.eval_expr(base);
+                let len_opt = match &bty {
+                    Type::Array(_, n) => Some(format!("{}ULL", n)),
+                    Type::Slice(_) | Type::MutSlice(_) => Some(self.lookup_slice_len(&b_s)),
+                    _ => None,
+                };
                 let b = if expr_may_have_effects(index) {
-                    let bty = self.checked.expr_type(base).clone();
                     self.materialize(b_s, &bty)
                 } else {
                     b_s
                 };
                 let i_s = self.eval_expr(index);
-                format!("({})[{}]", b, i_s)
+                let i_use = if self.runtime_checks {
+                    let ity = self.checked.expr_type(index).clone();
+                    let itmp = self.materialize(i_s, &ity);
+                    if let Some(len_s) = len_opt {
+                        self.line(&format!("if ((size_t)({}) >= (size_t)({})) {{ fprintf(stderr, \"Fang runtime error: index out of bounds\\n\"); abort(); }}", itmp, len_s));
+                    }
+                    itmp
+                } else {
+                    i_s
+                };
+                format!("({})[{}]", b, i_use)
             }
             ExprKind::Len(base) => self.eval_len(base),
             ExprKind::MethodCall { receiver, method, .. } if method == "len" => {
@@ -378,20 +531,46 @@ impl<'a> CEmitter<'a> {
         } else {
             l_raw
         };
-        let r = self.eval_expr(b);
+        let r_raw = self.eval_expr(b);
+        if self.runtime_checks && lhs_ty.is_int() {
+            if matches!(op, BinOp::Div | BinOp::Mod) {
+                let l_tmp = self.materialize(l, &lhs_ty);
+                let r_tmp = self.materialize(r_raw, self.checked.expr_type(b));
+                self.line(&format!("if (({}) == 0) {{ fprintf(stderr, \"Fang runtime error: division by zero\\n\"); abort(); }}", r_tmp));
+                if let Some(min_lit) = match lhs_ty { Type::I64 => Some("INT64_MIN"), Type::I32 => Some("INT32_MIN"), Type::I16 => Some("INT16_MIN"), _ => None } {
+                    self.line(&format!("if (({}) == {} && ({}) == -1) {{ fprintf(stderr, \"Fang runtime error: division overflow\\n\"); abort(); }}", l_tmp, min_lit, r_tmp));
+                }
+                return fmt_binop_c(op, &l_tmp, &r_tmp, &lhs_ty, res_ty);
+            }
+            if matches!(op, BinOp::Shl | BinOp::Shr) {
+                let bits = match res_ty { Type::U8 => 8, Type::U16 | Type::I16 => 16, Type::U32 | Type::I32 => 32, _ => 64 };
+                let r_tmp = self.materialize(r_raw, self.checked.expr_type(b));
+                self.line(&format!("if ((uint64_t)({}) >= {}ULL) {{ fprintf(stderr, \"Fang runtime error: shift out of range\\n\"); abort(); }}", r_tmp, bits));
+                return fmt_binop_c(op, &l, &r_tmp, &lhs_ty, res_ty);
+            }
+        }
+        let r = r_raw;
         if matches!(op, BinOp::Eq | BinOp::Ne) {
-            if let Type::Array(_, n) = lhs_ty {
-                let tmp = self.fresh_tmp();
-                let idx = self.fresh_tmp();
-                let eq_init = if *op == BinOp::Eq { "true" } else { "false" };
-                let eq_hit = if *op == BinOp::Eq { "false" } else { "true" };
-                self.line(&format!("bool {} = {};", tmp, eq_init));
-                self.line(&format!("for (size_t {i} = 0; {i} < {n}ULL; {i}++) {{", i = idx, n = n));
-                self.indent += 1;
-                self.line(&format!("if (({})[{i}] != ({})[{i}]) {{ {} = {}; break; }}", l, r, tmp, eq_hit, i = idx));
-                self.indent -= 1;
-                self.line("}");
-                return tmp;
+            match &lhs_ty {
+                Type::Struct(name) | Type::Enum(name) => {
+                    let eq = format!("__fang_eq_{}({}, {})", name, l, r);
+                    return if *op == BinOp::Eq { eq } else { format!("(!({}))", eq) };
+                }
+                Type::Array(elem, n) => {
+                    let tmp = self.fresh_tmp();
+                    let idx = self.fresh_tmp();
+                    let eq_init = if *op == BinOp::Eq { "true" } else { "false" };
+                    let eq_hit = if *op == BinOp::Eq { "false" } else { "true" };
+                    let elem_eq = fmt_val_eq_c(elem, &format!("({})[{idx}]", l), &format!("({})[{idx}]", r));
+                    self.line(&format!("bool {} = {};", tmp, eq_init));
+                    self.line(&format!("for (size_t {i} = 0; {i} < {n}ULL; {i}++) {{", i = idx, n = n));
+                    self.indent += 1;
+                    self.line(&format!("if (!({})) {{ {} = {}; break; }}", elem_eq, tmp, eq_hit));
+                    self.indent -= 1;
+                    self.line("}");
+                    return tmp;
+                }
+                _ => {}
             }
         }
         fmt_binop_c(op, &l, &r, &lhs_ty, res_ty)
@@ -408,7 +587,7 @@ impl<'a> CEmitter<'a> {
             }
             Type::Slice(_) | Type::MutSlice(_) => {
                 let b = self.eval_expr(base);
-                format!("{}_len", b)
+                self.lookup_slice_len(&b)
             }
             _ => {
                 self.errors.push(".len() on unsupported type in C11 backend".into());
@@ -419,7 +598,13 @@ impl<'a> CEmitter<'a> {
 
     fn eval_call(&mut self, callee: &str, args: &[Expr]) -> String {
         if callee == "sqrt_f64" && args.len() == 1 {
-            return format!("sqrt({})", self.eval_expr(&args[0]));
+            let a = self.eval_expr(&args[0]);
+            if self.runtime_checks {
+                let at = self.materialize(a, &Type::F64);
+                self.line(&format!("if (({}) < 0.0) {{ fprintf(stderr, \"Fang runtime error: sqrt_f64 of negative number\\n\"); abort(); }}", at));
+                return format!("sqrt({})", at);
+            }
+            return format!("sqrt({})", a);
         }
         if callee == "test_assert" && args.len() == 1 {
             let a = self.eval_expr(&args[0]);
@@ -435,7 +620,7 @@ impl<'a> CEmitter<'a> {
                 lv_raw
             };
             let rv = self.eval_expr(&args[1]);
-            self.line(&format!("if (!(({}) == ({}))) abort();", lv, rv));
+            self.line(&format!("if (!({})) abort();", fmt_val_eq_c(&lty, &lv, &rv)));
             return "((void)0)".into();
         }
         if matches!(
@@ -469,7 +654,7 @@ impl<'a> CEmitter<'a> {
                 }
             }
         }
-        format!("{}({})", callee, c_args.join(", "))
+        format!("{}({})", self.c_fn_name(callee), c_args.join(", "))
     }
 
     pub(crate) fn fmt_const_expr(&mut self, expr: &Expr) -> String {

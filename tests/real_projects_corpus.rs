@@ -540,7 +540,7 @@ fn test_tobii_core() {
         "C header missing byte-slice signature:\n{}",
         h_src
     );
-    assert!(c_src.contains("buf_len"), "C source missing buf_len:\n{}", c_src);
+    assert!(c_src.contains("size_t __fang_plen_buf"), "C source missing __fang_plen_buf:\n{}", c_src);
 
     // 3. Go cgo wrapper accepts `[]byte` and passes `gofmt -e`
     let go_dir = base_dir.join("go");

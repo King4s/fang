@@ -150,7 +150,7 @@ fn main() {
     assert!(h_src.contains("uint64_t sum_to_u64(uint64_t n);"), "h:\n{}", h_src);
     assert!(h_src.contains("bool is_in_range(int64_t x, int64_t lo, int64_t hi);"), "h:\n{}", h_src);
     assert!(h_src.contains("double avg_f64(double a, double b);"), "h:\n{}", h_src);
-    assert!(c_src.contains("if (") && c_src.contains("return lo;"), "C11 backend dropped if-statement control flow:\n{}", c_src);
+    assert!(c_src.contains("if (") && c_src.contains("return __fang_p_lo;"), "C11 backend dropped if-statement control flow:\n{}", c_src);
     assert!(c_src.contains("while ("), "C11 backend missing while loop:\n{}", c_src);
 
     // Optional real C compile if gcc/clang is installed
