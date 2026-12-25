@@ -227,3 +227,69 @@ fn f64_witness_confirms_sqrt_neg() {
         ws
     );
 }
+
+#[test]
+fn interp_f64_mod_and_cast_bounds() {
+    use fang::interp::{eval_call, Value};
+
+    let mod_src = "pub fn f(a: f64, b: f64) -> f64 requires { b != 0.0 } { a % b }";
+    let mod_chk = check_source(mod_src).unwrap();
+    assert_eq!(
+        eval_call(&mod_chk, "f", vec![Value::Float(5.5), Value::Float(2.0)]).unwrap(),
+        Value::Float(1.5)
+    );
+    assert!(
+        eval_call(&mod_chk, "f", vec![Value::Float(5.5), Value::Float(0.0)]).is_err(),
+        "f64 modulo by 0.0 must fail at runtime"
+    );
+
+    let cast_u8_src = "pub fn f(x: f64) -> u8 { x as u8 }";
+    let cast_u8 = check_source(cast_u8_src).unwrap();
+    assert!(
+        eval_call(&cast_u8, "f", vec![Value::Float(f64::NAN)]).is_err(),
+        "NaN as u8 must fail at runtime"
+    );
+    assert!(
+        eval_call(&cast_u8, "f", vec![Value::Float(f64::INFINITY)]).is_err(),
+        "inf as u8 must fail at runtime"
+    );
+
+    let cast_i64_src = "pub fn f(x: f64) -> i64 { x as i64 }";
+    let cast_i64 = check_source(cast_i64_src).unwrap();
+    assert!(
+        eval_call(&cast_i64, "f", vec![Value::Float(1e30)]).is_err(),
+        "1e30 as i64 must fail at runtime"
+    );
+    assert_eq!(
+        eval_call(&cast_i64, "f", vec![Value::Float(-3.9)]).unwrap(),
+        Value::Int(-3)
+    );
+}
+
+#[test]
+fn pretty_f64_text_cleans_real_vc_goals() {
+    use fang::vcgen_float::pretty_f64_text;
+
+    let src = r#"
+#[total]
+pub fn bad_ulp(x: f64) -> bool
+    ensures { result }
+{
+    x + 1.0 > x
+}
+"#;
+    let checked = check_source(src).unwrap();
+    let rep = verify_program(&checked, SolverMode::Builtin);
+    assert!(!rep.failures.is_empty());
+    let pretty = pretty_f64_text(&rep.failures[0].vc.goal.to_string());
+    assert!(
+        !pretty.contains("__f64_"),
+        "expected no internal __f64_ tokens in pretty goal, got: {}",
+        pretty
+    );
+    assert!(
+        pretty.contains("1.0") && pretty.contains("+"),
+        "expected readable float goal, got: {}",
+        pretty
+    );
+}

@@ -625,7 +625,23 @@ impl<'a> Interp<'a> {
                     Ok(Value::Float(v.as_float()?))
                 } else {
                     let n = match v {
-                        Value::Float(f) => f as i128,
+                        Value::Float(f) => {
+                            if !f.is_finite() {
+                                return Err(format!("cannot cast non-finite f64 ({}) to {}", f, target));
+                            }
+                            let tr = f.trunc();
+                            if let Some((min, max)) = target.int_bounds() {
+                                let hi_ok = if (max as f64) as i128 == max {
+                                    tr <= max as f64
+                                } else {
+                                    tr < max as f64
+                                };
+                                if tr < min as f64 || !hi_ok {
+                                    return Err(format!("float {} overflows {}", f, target));
+                                }
+                            }
+                            tr as i128
+                        }
                         _ => v.as_int()?,
                     };
                     check_bounds(n, target)?;

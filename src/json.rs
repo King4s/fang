@@ -373,7 +373,7 @@ pub fn report_to_json(files: &[(String, String)], report: &VerificationReport) -
                     JsonValue::Object(
                         counterexample
                             .iter()
-                            .map(|(k, v)| (k.clone(), JsonValue::Str(v.clone())))
+                            .map(|(k, v)| (crate::vcgen_float::pretty_f64_text(k), JsonValue::Str(v.clone())))
                             .collect(),
                     ),
                     JsonValue::Null,
@@ -390,7 +390,7 @@ pub fn report_to_json(files: &[(String, String)], report: &VerificationReport) -
                 ("kind", JsonValue::Str(fail.vc.kind.to_string())),
                 ("status", JsonValue::Str(kind_str.into())),
                 ("message", JsonValue::Str(fail.vc.description.clone())),
-                ("goal", JsonValue::Str(fail.vc.goal.to_string())),
+                ("goal", JsonValue::Str(crate::vcgen_float::pretty_f64_text(&fail.vc.goal.to_string()))),
                 ("file", JsonValue::Str(file_name)),
                 ("line", JsonValue::Int(fail.vc.span.line as i64)),
                 ("col", JsonValue::Int(fail.vc.span.col as i64)),

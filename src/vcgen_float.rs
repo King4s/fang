@@ -291,3 +291,197 @@ impl<'a> VcGen<'a> {
         }
     }
 }
+
+/// Format internal `__f64_*` atoms, operators, and bit-encoded constants for user-facing output.
+/// Only used for diagnostics/JSON display — never modifies prover/cache/SMT-LIB2 representations.
+pub fn pretty_f64_text(raw: &str) -> String {
+    if !raw.contains("__f64_") {
+        return raw.to_string();
+    }
+    let mut s = replace_f64_consts(raw);
+    for _ in 0..32 {
+        let next = rewrite_f64_ops_once(&s);
+        if next == s {
+            break;
+        }
+        s = next;
+    }
+    s
+}
+
+fn replace_f64_consts(input: &str) -> String {
+    const PREFIX: &str = "__f64_c_";
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find(PREFIX) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + PREFIX.len()..];
+        if after.len() >= 16 && after.as_bytes()[..16].iter().all(|b| b.is_ascii_hexdigit()) {
+            let hex = &after[..16];
+            if let Ok(bits) = u64::from_str_radix(hex, 16) {
+                out.push_str(&format_f64_pretty(f64::from_bits(bits)));
+                rest = &after[16..];
+                continue;
+            }
+        }
+        out.push_str(PREFIX);
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn format_f64_pretty(v: f64) -> String {
+    if v.is_nan() {
+        "NaN".into()
+    } else if v.is_infinite() {
+        if v.is_sign_positive() {
+            "inf".into()
+        } else {
+            "-inf".into()
+        }
+    } else if v == 0.0 {
+        "0.0".into()
+    } else if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{:.1}", v)
+    } else {
+        format!("{}", v)
+    }
+}
+
+fn rewrite_f64_ops_once(input: &str) -> String {
+    const BINARY_OPS: &[(&str, &str)] = &[
+        ("__f64_lt(", "<"),
+        ("__f64_eq(", "=="),
+        ("__f64_ceq(", "=="),
+        ("__f64_add(", "+"),
+        ("__f64_sub(", "-"),
+        ("__f64_mul(", "*"),
+        ("__f64_div(", "/"),
+        ("__f64_rem(", "%"),
+    ];
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &input[i..];
+        if let Some((op_sym, call_len, args)) = match_f64_binary(rest, BINARY_OPS) {
+            if let Some((a, b)) = split_top_level_comma(args) {
+                out.push('(');
+                out.push_str(a.trim());
+                out.push(' ');
+                out.push_str(op_sym);
+                out.push(' ');
+                out.push_str(b.trim());
+                out.push(')');
+                i += call_len;
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("__f64_neg(") {
+            if let Some(close) = find_matching_paren(after) {
+                out.push_str("(-");
+                out.push_str(after[..close].trim());
+                out.push(')');
+                i += "__f64_neg(".len() + close + 1;
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("__f64_from_int(") {
+            if let Some(close) = find_matching_paren(after) {
+                out.push('(');
+                out.push_str(after[..close].trim());
+                out.push_str(" as f64)");
+                i += "__f64_from_int(".len() + close + 1;
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("__f64_to_") {
+            if let Some(lparen) = after.find('(') {
+                let target = &after[..lparen];
+                if !target.is_empty() && target.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    let arg_start = &after[lparen + 1..];
+                    if let Some(close) = find_matching_paren(arg_start) {
+                        out.push('(');
+                        out.push_str(arg_start[..close].trim());
+                        out.push_str(" as ");
+                        out.push_str(target);
+                        out.push(')');
+                        i += "__f64_to_".len() + lparen + 1 + close + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn match_f64_binary<'a>(
+    rest: &'a str,
+    table: &[(&str, &'a str)],
+) -> Option<(&'a str, usize, &'a str)> {
+    for &(prefix, sym) in table {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            if let Some(close) = find_matching_paren(after) {
+                return Some((sym, prefix.len() + close + 1, &after[..close]));
+            }
+        }
+    }
+    None
+}
+
+fn find_matching_paren(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                if depth == 0 {
+                    return Some(idx);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_comma(s: &str) -> Option<(&str, &str)> {
+    let mut depth = 0usize;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => return Some((&s[..idx], &s[idx + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pretty_f64_text;
+
+    #[test]
+    fn pretty_prints_nested_f64_expressions() {
+        assert_eq!(
+            pretty_f64_text("__f64_lt(__f64_add(x, __f64_c_3ff0000000000000), x)"),
+            "((x + 1.0) < x)"
+        );
+        assert_eq!(
+            pretty_f64_text("__f64_eq(__f64_to_i64(__f64_from_int(n)), __f64_c_0000000000000000)"),
+            "(((n as f64) as i64) == 0.0)"
+        );
+        assert_eq!(pretty_f64_text("__f64_neg(x)"), "(-x)");
+        assert_eq!(pretty_f64_text("__f64_c_7ff8000000000000"), "NaN");
+        assert_eq!(pretty_f64_text("__f64_c_7ff0000000000000"), "inf");
+        assert_eq!(pretty_f64_text("__f64_c_fff0000000000000"), "-inf");
+        assert_eq!(pretty_f64_text("x + 1"), "x + 1");
+    }
+}

@@ -167,13 +167,21 @@ pub(crate) fn eval_binary_val(op: &BinOp, lv: Value, rv: Value, ty: &Type) -> Re
             }
         }
         BinOp::Mod => {
-            let d = rv.as_int()?;
-            if d == 0 {
-                return Err("modulo by zero".into());
+            if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                let d = rv.as_float()?;
+                if d == 0.0 {
+                    return Err("float modulo by zero".into());
+                }
+                Ok(Value::Float(lv.as_float()? % d))
+            } else {
+                let d = rv.as_int()?;
+                if d == 0 {
+                    return Err("modulo by zero".into());
+                }
+                let r = lv.as_int()?.checked_rem(d).ok_or("modulo overflow")?;
+                check_bounds(r, ty)?;
+                Ok(Value::Int(r))
             }
-            let r = lv.as_int()?.checked_rem(d).ok_or("modulo overflow")?;
-            check_bounds(r, ty)?;
-            Ok(Value::Int(r))
         }
         BinOp::BitAnd => Ok(Value::Int(mask_bits(lv.as_int()? & rv.as_int()?, ty))),
         BinOp::BitOr => Ok(Value::Int(mask_bits(lv.as_int()? | rv.as_int()?, ty))),

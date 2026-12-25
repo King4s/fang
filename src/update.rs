@@ -8,6 +8,7 @@ use crate::json::{parse_json, JsonValue};
 
 pub const DEFAULT_REPO: &str = "King4s/fang";
 pub const WINDOWS_NOTIFIER_PS1: &str = include_str!("../scripts/fang-update-notifier.ps1");
+#[cfg(target_os = "windows")]
 const WINDOWS_TASK_NAME: &str = "FangAutoUpdateCheck";
 
 #[derive(Debug, Clone)]
@@ -561,6 +562,7 @@ pub fn install_release(check: &UpdateCheck, target_exe: &Path) -> Result<UpdateR
     res
 }
 
+#[cfg(target_os = "windows")]
 fn windows_notifier_dir() -> Result<PathBuf, String> {
     let local = std::env::var("LOCALAPPDATA")
         .map_err(|_| "LOCALAPPDATA environment variable is not set".to_string())?;

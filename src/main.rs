@@ -172,7 +172,7 @@ fn print_report(files: &[(String, String)], report: &VerificationReport, verbose
                 } else {
                     let ce: Vec<String> = counterexample
                         .iter()
-                        .map(|(k, v)| format!("{} = {}", k, v))
+                        .map(|(k, v)| format!("{} = {}", fang::vcgen_float::pretty_f64_text(k), v))
                         .collect();
                     format!(
                         "proof failed [{}]: {} (counterexample: {})",
@@ -191,7 +191,8 @@ fn print_report(files: &[(String, String)], report: &VerificationReport, verbose
         let diag = Diagnostic::error("E0300", msg, failure.vc.span)
             .with_note(format!(
                 "in function '{}': goal is {}",
-                failure.vc.function, failure.vc.goal
+                failure.vc.function,
+                fang::vcgen_float::pretty_f64_text(&failure.vc.goal.to_string())
             ))
             .with_note(format!("hint: {}", fix_hint(&failure.vc)));
         eprint!("{}", diag.render_files(files));

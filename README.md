@@ -130,6 +130,18 @@ curl -fsSL https://github.com/King4s/fang/releases/latest/download/fang-linux-x6
 fang --version
 ```
 
+### macOS Prebuilt (Apple Silicon & Intel, No Rust Required)
+
+```bash
+# Apple Silicon (M1/M2/M3/M4)
+curl -fsSL https://github.com/King4s/fang/releases/latest/download/fang-macos-arm64.tar.gz | tar -xz -C /usr/local/bin fang
+
+# Intel Mac (x86_64)
+curl -fsSL https://github.com/King4s/fang/releases/latest/download/fang-macos-x64.tar.gz | tar -xz -C /usr/local/bin fang
+
+fang --version
+```
+
 ### Linux / macOS (`bash`, Build From Source)
 
 ```bash
