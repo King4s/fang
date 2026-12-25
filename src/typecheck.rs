@@ -228,6 +228,13 @@ impl TypeChecker {
         self.current_ret = Some(sp.ret_type.clone());
 
         for p in &sp.params {
+            if self.const_map.contains_key(&p.name) {
+                self.errors.push(Diagnostic::error(
+                    "E0244",
+                    format!("parameter '{}' cannot shadow constant '{}'", p.name, p.name),
+                    p.span,
+                ));
+            }
             self.validate_type(&p.ty, p.span);
             self.define(p.name.clone(), p.ty.clone(), false);
         }
@@ -269,6 +276,13 @@ impl TypeChecker {
         self.in_spec = false;
 
         for p in &f.params {
+            if self.const_map.contains_key(&p.name) {
+                self.errors.push(Diagnostic::error(
+                    "E0244",
+                    format!("parameter '{}' cannot shadow constant '{}'", p.name, p.name),
+                    p.span,
+                ));
+            }
             self.validate_type(&p.ty, p.span);
             self.define(p.name.clone(), p.ty.clone(), false);
         }
@@ -474,6 +488,13 @@ impl TypeChecker {
                 body,
                 span,
             } => {
+                if self.const_map.contains_key(var) {
+                    self.errors.push(Diagnostic::error(
+                        "E0244",
+                        format!("for loop variable '{}' cannot shadow constant '{}'", var, var),
+                        *span,
+                    ));
+                }
                 let st = self.check_expr(start, None);
                 let et = self.check_expr(end, Some(&st));
                 let iter_ty = if matches!(start.kind, crate::ast::ExprKind::IntLit(_)) && et.is_int() {

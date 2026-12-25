@@ -23,20 +23,36 @@ fn resolve_block_types(block: &mut Block, enums: &HashSet<String>) {
             }
             Stmt::Let { value, .. }
             | Stmt::Assign { value, .. }
-            | Stmt::IndexAssign { value, .. }
             | Stmt::FieldAssign { value, .. } => {
                 resolve_expr_types(value, enums);
             }
-            Stmt::For { start, end, body, .. } => {
+            Stmt::IndexAssign { index, value, .. } => {
+                resolve_expr_types(index, enums);
+                resolve_expr_types(value, enums);
+            }
+            Stmt::For { start, end, invariants, body, .. } => {
                 resolve_expr_types(start, enums);
                 resolve_expr_types(end, enums);
+                for inv in invariants {
+                    resolve_expr_types(inv, enums);
+                }
                 resolve_block_types(body, enums);
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, invariants, decreases, body, .. } => {
                 resolve_expr_types(cond, enums);
+                for inv in invariants {
+                    resolve_expr_types(inv, enums);
+                }
+                if let Some(d) = decreases {
+                    resolve_expr_types(d, enums);
+                }
                 resolve_block_types(body, enums);
             }
-            Stmt::Return { value: Some(v), .. } | Stmt::Print { expr: v, .. } | Stmt::Expr(v) => {
+            Stmt::Return { value: Some(v), .. }
+            | Stmt::Print { expr: v, .. }
+            | Stmt::Assert { expr: v, .. }
+            | Stmt::Assume { expr: v, .. }
+            | Stmt::Expr(v) => {
                 resolve_expr_types(v, enums);
             }
             _ => {}
@@ -97,6 +113,11 @@ fn resolve_expr_types(expr: &mut Expr, enums: &HashSet<String>) {
             for (_, e) in fields {
                 resolve_expr_types(e, enums);
             }
+        }
+        ExprKind::Forall { lo, hi, body, .. } => {
+            resolve_expr_types(lo, enums);
+            resolve_expr_types(hi, enums);
+            resolve_expr_types(body, enums);
         }
         _ => {}
     }

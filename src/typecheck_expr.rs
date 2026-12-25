@@ -244,6 +244,13 @@ impl TypeChecker {
                                 covered.insert(variant.clone());
                                 match (&vdef.payload, binding) {
                                     (Some(pty), Some(b)) => {
+                                        if self.const_map.contains_key(b) {
+                                            self.errors.push(Diagnostic::error(
+                                                "E0244",
+                                                format!("match binding '{}' cannot shadow constant '{}'", b, b),
+                                                arm.span,
+                                            ));
+                                        }
                                         self.define(b.clone(), pty.clone(), false);
                                     }
                                     (None, Some(_)) => {

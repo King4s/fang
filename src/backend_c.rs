@@ -316,6 +316,7 @@ impl<'a> CEmitter<'a> {
                 let ct = self.c_ty(&t);
                 let val_s = self.fmt_expr(value);
                 self.line(&format!("{} {} = {};", ct, name, val_s));
+                self.line(&format!("(void){};", name));
             }
             Stmt::Assign { name, value, .. } => {
                 let v_s = self.fmt_expr(value);

@@ -195,20 +195,22 @@ fn f() -> i64 {
         alias_errs
     );
 
-    // 3. `let` shadowing an existing `const` MUST be rejected with E0244.
-    let const_shadow = r#"
-const LIMIT: i64 = 10;
-fn f() -> i64 {
-    let LIMIT: i64 = 20;
-    LIMIT
-}
-"#;
-    let cs_errs = check_source(const_shadow).unwrap_err();
-    assert!(
-        cs_errs.iter().any(|d| d.code == "E0244"),
-        "expected E0244 for let shadowing const, got {:?}",
-        cs_errs
-    );
+    // 3. `let`, param, `for` var, and `match` binding shadowing an existing `const` MUST be rejected with E0244.
+    let const_shadow_cases = [
+        "const LIMIT: i64 = 10;\nfn f() -> i64 { let LIMIT: i64 = 20; LIMIT }",
+        "const LIMIT: i64 = 10;\nfn f(LIMIT: i64) -> i64 ensures { result == 10 } { LIMIT }",
+        "const LIMIT: i64 = 10;\nfn f() -> i64 { for LIMIT in 0..3 { println(LIMIT); } 0 }",
+        "const LIMIT: i64 = 10;\nenum O { Some(i64), None }\nfn f(o: O) -> i64 { match o { O::Some(LIMIT) => LIMIT, O::None => 0 } }",
+    ];
+    for src in const_shadow_cases {
+        let cs_errs = check_source(src).unwrap_err();
+        assert!(
+            cs_errs.iter().any(|d| d.code == "E0244"),
+            "expected E0244 for const shadow in:\n{}\ngot {:?}",
+            src,
+            cs_errs
+        );
+    }
 }
 
 #[test]
