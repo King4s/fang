@@ -3,6 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::prover::ProofOutcome;
+use crate::prover_lift::formula_has_forall;
 use crate::vcgen::{Formula, Term, VerificationCondition};
 
 /// Serialize a verification condition into an SMT-LIB2 refutation query.
@@ -21,7 +22,13 @@ pub fn vc_to_smtlib2(vc: &VerificationCondition) -> String {
     let mut out = String::new();
     out.push_str(&format!("; Fang VC #{} [{}] in {}\n", vc.id, vc.kind, vc.function));
     out.push_str(&format!("; {}\n", vc.description));
-    out.push_str("(set-logic QF_NIA)\n");
+    let has_forall =
+        vc.premises.iter().any(formula_has_forall) || formula_has_forall(&vc.goal);
+    if has_forall {
+        out.push_str("(set-logic ALL)\n");
+    } else {
+        out.push_str("(set-logic QF_NIA)\n");
+    }
     out.push_str("(set-option :produce-models true)\n");
 
     for v in &ints {
@@ -45,7 +52,7 @@ pub fn vc_to_smtlib2(vc: &VerificationCondition) -> String {
 /// Execute `z3 -in` on an SMT-LIB2 script if Z3 is installed on PATH.
 pub fn run_z3(smt: &str) -> Result<ProofOutcome, String> {
     let mut child = Command::new("z3")
-        .arg("-in")
+        .args(["-in", "-T:10"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

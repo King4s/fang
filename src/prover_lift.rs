@@ -157,7 +157,7 @@ pub(crate) fn term_needs_lift(t: &Term) -> bool {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct LiftCtx {
     next_id: usize,
     pub(crate) extra: Vec<Formula>,

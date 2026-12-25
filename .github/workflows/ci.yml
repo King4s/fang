@@ -55,10 +55,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: Install Z3 solver (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
       - name: Run full test and soundness fuzz suite
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo test
+      - name: Verify Z3 soundness suites (strict, no skip)
+        if: runner.os == 'Linux'
+        env:
+          FANG_REQUIRE_Z3: "1"
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --test float_soundness --test raport2_soundness --test adversarial_soundness
       - name: Build release binary
         env:
           RUSTFLAGS: "-D warnings"

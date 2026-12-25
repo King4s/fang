@@ -383,7 +383,13 @@ impl<'a> CEmitter<'a> {
 
     fn fmt_expr(&mut self, expr: &Expr) -> String {
         match &expr.kind {
-            ExprKind::IntLit(n) => format!("{}LL", n),
+            ExprKind::IntLit(n) => {
+                if *n > i64::MAX as i128 {
+                    format!("{}ULL", n)
+                } else {
+                    format!("{}LL", n)
+                }
+            }
             ExprKind::FloatLit(s) => s.clone(),
             ExprKind::BoolLit(b) => b.to_string(),
             ExprKind::StrLit(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),

@@ -5,11 +5,15 @@ use fang::witness::generate_witnesses;
 use fang::{check_source, verify_program};
 
 fn has_z3() -> bool {
-    Command::new("z3")
+    let ok = Command::new("z3")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !ok && std::env::var_os("FANG_REQUIRE_Z3").is_some() {
+        panic!("FANG_REQUIRE_Z3 is set, but `z3` is not available on PATH");
+    }
+    ok
 }
 
 fn assert_rejected(label: &str, src: &str) {

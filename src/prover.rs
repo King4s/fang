@@ -175,11 +175,11 @@ fn prove_builtin_inner_with(premises: &[Formula], goal: &Formula) -> ProofOutcom
         };
     }
 
+    let mut base_ctx = LiftCtx::default();
     let (base_lifted, has_approx_lift) = if formula_needs_lift(&skolemized_raw) {
-        let mut ctx = LiftCtx::default();
-        let mut lifted = vec![ctx.lift_formula(&skolemized_raw)];
-        lifted.extend(ctx.extra);
-        (lifted, ctx.has_approx)
+        let mut lifted = vec![base_ctx.lift_formula(&skolemized_raw)];
+        lifted.extend(std::mem::take(&mut base_ctx.extra));
+        (lifted, base_ctx.has_approx)
     } else {
         (vec![skolemized_raw.clone()], false)
     };
@@ -199,6 +199,7 @@ fn prove_builtin_inner_with(premises: &[Formula], goal: &Formula) -> ProofOutcom
     // 3. Targeted quantifier instantiation: try Skolem constants first (avoids branch explosion).
     let try_with_terms = |cands: &[Term]| -> BranchRes {
         let mut all = base_lifted.clone();
+        let mut lctx = base_ctx.clone();
         let mut has_approx = has_approx_lift;
         for (var, lo, hi, body) in &pos_foralls {
             let finite_range = match (lo, hi) {
@@ -207,19 +208,13 @@ fn prove_builtin_inner_with(premises: &[Formula], goal: &Formula) -> ProofOutcom
             };
             if let Some((a, b)) = finite_range {
                 for k in a..b {
-                    let mut lctx = LiftCtx::default();
                     let inst = subst_formula(body, var, &Term::Int(k));
                     all.push(lctx.lift_formula(&inst));
-                    all.extend(lctx.extra);
-                    if lctx.has_approx {
-                        has_approx = true;
-                    }
                 }
             } else {
                 has_approx = true;
             }
             for cand in cands {
-                let mut lctx = LiftCtx::default();
                 let inst = Formula::implies(
                     Formula::And(vec![
                         Formula::Le(lo.clone(), cand.clone()),
@@ -228,11 +223,11 @@ fn prove_builtin_inner_with(premises: &[Formula], goal: &Formula) -> ProofOutcom
                     subst_formula(body, var, cand),
                 );
                 all.push(lctx.lift_formula(&inst));
-                all.extend(lctx.extra);
-                if lctx.has_approx {
-                    has_approx = true;
-                }
             }
+        }
+        all.extend(lctx.extra);
+        if lctx.has_approx {
+            has_approx = true;
         }
         let nnf = simplify(to_nnf(Formula::And(all), false));
         let mut solver = DpllSolver {

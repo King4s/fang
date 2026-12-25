@@ -31,6 +31,13 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
     }
 
     pub(crate) fn emit_block(&mut self, block: &Block, want_value: bool) -> Result<(), String> {
+        let saved_env = self.env.clone();
+        let res = self.emit_block_inner(block, want_value);
+        self.env = saved_env;
+        res
+    }
+
+    fn emit_block_inner(&mut self, block: &Block, want_value: bool) -> Result<(), String> {
         for stmt in &block.stmts {
             self.emit_stmt(stmt)?;
         }

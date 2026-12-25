@@ -14,6 +14,18 @@ fn has_tool(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn has_z3() -> bool {
+    let ok = Command::new("z3")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok && std::env::var_os("FANG_REQUIRE_Z3").is_some() {
+        panic!("FANG_REQUIRE_Z3 is set, but `z3` is not available on PATH");
+    }
+    ok
+}
+
 fn assert_soundly_rejected(label: &str, src: &str) {
     let checked = match check_source(src) {
         Ok(c) => c,
@@ -27,7 +39,7 @@ fn assert_soundly_rejected(label: &str, src: &str) {
         rep.proved,
         rep.total_vcs
     );
-    if has_tool("z3") {
+    if has_z3() {
         let zrep = verify_program(&checked, SolverMode::Z3);
         assert!(
             !zrep.is_ok(),
