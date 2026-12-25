@@ -302,19 +302,18 @@ pub fn neg_u64() -> u64 { 0xFFFF_FFFF_FFFF_FFFE }
             .args([
                 "--input-type=module",
                 "-e",
-                &format!(
-                    "import fs from 'fs'; import {{ loadShifts }} from 'file://{}';\n\
-                     const wasm = fs.readFileSync('{}');\n\
-                     const lib = await loadShifts(wasm);\n\
-                     if (lib.shl_u8(255, 4) !== 240) throw new Error('shl_u8=' + lib.shl_u8(255, 4));\n\
-                     if (lib.shl4(255) !== 240) throw new Error('shl4=' + lib.shl4(255));\n\
-                     if (lib.neg_u32() !== 4294967280) throw new Error('u32=' + lib.neg_u32());\n\
-                     if (lib.neg_u64() !== 18446744073709551614n) throw new Error('u64=' + lib.neg_u64());\n\
-                     console.log('SHIFT_OK');",
-                    shift_dir.join("shifts.mjs").display(),
-                    shift_dir.join("shifts.wasm").display()
-                ),
+                "import fs from 'fs'; import { pathToFileURL } from 'url';\n\
+                 const { loadShifts } = await import(pathToFileURL(process.argv[1]).href);\n\
+                 const wasm = fs.readFileSync(process.argv[2]);\n\
+                 const lib = await loadShifts(wasm);\n\
+                 if (lib.shl_u8(255, 4) !== 240) throw new Error('shl_u8=' + lib.shl_u8(255, 4));\n\
+                 if (lib.shl4(255) !== 240) throw new Error('shl4=' + lib.shl4(255));\n\
+                 if (lib.neg_u32() !== 4294967280) throw new Error('u32=' + lib.neg_u32());\n\
+                 if (lib.neg_u64() !== 18446744073709551614n) throw new Error('u64=' + lib.neg_u64());\n\
+                 console.log('SHIFT_OK');",
             ])
+            .arg(shift_dir.join("shifts.mjs"))
+            .arg(shift_dir.join("shifts.wasm"))
             .output()
             .unwrap();
         assert!(
@@ -329,18 +328,17 @@ pub fn neg_u64() -> u64 { 0xFFFF_FFFF_FFFF_FFFE }
                 .args([
                     "--input-type=module",
                     "-e",
-                    &format!(
-                        "import fs from 'fs'; import {{ loadRem }} from 'file://{}';\n\
-                         const wasm = fs.readFileSync('{}');\n\
-                         const lib = await loadRem(wasm);\n\
-                         if (lib.r(1.0, 0.1) !== 0.09999999999999995) throw new Error('r1=' + lib.r(1.0, 0.1));\n\
-                         if (lib.r(1e20, 3.0) !== 1) throw new Error('r2=' + lib.r(1e20, 3.0));\n\
-                         if (lib.r(5.5, 2.0) !== 1.5) throw new Error('r3=' + lib.r(5.5, 2.0));\n\
-                         console.log('REM_OK');",
-                        rem_dir.join("rem.mjs").display(),
-                        rem_dir.join("rem.wasm").display()
-                    ),
+                    "import fs from 'fs'; import { pathToFileURL } from 'url';\n\
+                     const { loadRem } = await import(pathToFileURL(process.argv[1]).href);\n\
+                     const wasm = fs.readFileSync(process.argv[2]);\n\
+                     const lib = await loadRem(wasm);\n\
+                     if (lib.r(1.0, 0.1) !== 0.09999999999999995) throw new Error('r1=' + lib.r(1.0, 0.1));\n\
+                     if (lib.r(1e20, 3.0) !== 1) throw new Error('r2=' + lib.r(1e20, 3.0));\n\
+                     if (lib.r(5.5, 2.0) !== 1.5) throw new Error('r3=' + lib.r(5.5, 2.0));\n\
+                     console.log('REM_OK');",
                 ])
+                .arg(rem_dir.join("rem.mjs"))
+                .arg(rem_dir.join("rem.wasm"))
                 .output()
                 .unwrap();
             assert!(
