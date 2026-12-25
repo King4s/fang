@@ -287,14 +287,15 @@ impl<'a> VcGen<'a> {
                 value,
                 span,
             } => {
+                // Evaluate RHS first, then index, and only then read target (matching Rust).
+                let val_term = self.eval_term(value, true);
+                let idx_term = self.eval_term(index, true);
                 let arr_term = self
                     .env
                     .get(target)
                     .cloned()
                     .unwrap_or_else(|| SymVal::Int(Term::Var(target.clone())))
                     .into_term();
-                let idx_term = self.eval_term(index, true);
-                let val_term = self.eval_term(value, true);
                 let len_t = Term::Len(Box::new(arr_term.clone()));
                 self.emit(
                     VcKind::BoundsCheck,
@@ -322,13 +323,14 @@ impl<'a> VcGen<'a> {
                 value,
                 ..
             } => {
+                // Evaluate RHS first, then read target struct (matching Rust).
+                let val_term = self.eval_term(value, true);
                 let s_old = self
                     .env
                     .get(target)
                     .cloned()
                     .unwrap_or_else(|| SymVal::Int(Term::Var(target.clone())))
                     .into_term();
-                let val_term = self.eval_term(value, true);
                 let s_next = Term::Var(self.fresh_name(target));
                 self.seq_facts.push(Formula::Eq(
                     Term::Field(Box::new(s_next.clone()), field.clone()),

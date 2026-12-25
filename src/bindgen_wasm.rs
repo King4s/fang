@@ -83,7 +83,7 @@ fn format_ts_struct(checked: &CheckedProgram, def: &StructDef) -> String {
     s
 }
 
-fn emit_js_wrapper_method(checked: &CheckedProgram, f: &Function) -> String {
+fn emit_js_wrapper_method(checked: &CheckedProgram, f: &Function, uses_dm_any: &mut bool) -> String {
     let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let mut pre = Vec::new();
     let mut call_args = Vec::new();
@@ -135,9 +135,20 @@ fn emit_js_wrapper_method(checked: &CheckedProgram, f: &Function) -> String {
         let wrapped = js_wrap_return(&f.ret_type, &call);
         format!("{} const __r = {};{} return __r;", pre.join(" "), wrapped, reset)
     };
-    let reqs = crate::bindgen_req::emit_js_requires(checked, f).join(" ");
-    let req_prefix = if reqs.is_empty() { String::new() } else { format!("{} ", reqs) };
-    format!("    {}({}) {{ {}{} }},\n", f.name, pnames.join(", "), req_prefix, body.trim())
+    let arg_checks = crate::bindgen_req::emit_js_arg_checks(f).join(" ");
+    let (req_lines, _, uses_dm) = crate::bindgen_req::emit_js_requires(checked, f);
+    *uses_dm_any |= uses_dm;
+    let reqs = req_lines.join(" ");
+    let mut prefix = String::new();
+    if !arg_checks.is_empty() {
+        prefix.push_str(&arg_checks);
+        prefix.push(' ');
+    }
+    if !reqs.is_empty() {
+        prefix.push_str(&reqs);
+        prefix.push(' ');
+    }
+    format!("    {}({}) {{ {}{} }},\n", f.name, pnames.join(", "), prefix, body.trim())
 }
 
 fn build_wasm_file(
@@ -202,9 +213,11 @@ pub(crate) fn emit_js_wasm_bindings(
         emit_ts_interfaces(checked, exports),
         name = name
     );
+    let mut methods = String::new();
+    let mut uses_dm_any = false;
     for f in exports {
         if used_direct {
-            mjs.push_str(&emit_js_wrapper_method(checked, f));
+            methods.push_str(&emit_js_wrapper_method(checked, f, &mut uses_dm_any));
         } else {
             let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
             let call_args: Vec<String> = f
@@ -224,9 +237,20 @@ pub(crate) fn emit_js_wasm_bindings(
             } else {
                 format!("return {};", js_wrap_return(&f.ret_type, &call_expr))
             };
-            let reqs = crate::bindgen_req::emit_js_requires(checked, f).join(" ");
-            let req_prefix = if reqs.is_empty() { String::new() } else { format!("{} ", reqs) };
-            mjs.push_str(&format!("    {}({}) {{ {}{} }},\n", f.name, pnames.join(", "), req_prefix, body));
+            let arg_checks = crate::bindgen_req::emit_js_arg_checks(f).join(" ");
+            let (req_lines, _, uses_dm) = crate::bindgen_req::emit_js_requires(checked, f);
+            uses_dm_any |= uses_dm;
+            let reqs = req_lines.join(" ");
+            let mut prefix = String::new();
+            if !arg_checks.is_empty() {
+                prefix.push_str(&arg_checks);
+                prefix.push(' ');
+            }
+            if !reqs.is_empty() {
+                prefix.push_str(&reqs);
+                prefix.push(' ');
+            }
+            methods.push_str(&format!("    {}({}) {{ {}{} }},\n", f.name, pnames.join(", "), prefix, body));
         }
         let ptypes: Vec<String> = f
             .params
@@ -240,6 +264,10 @@ pub(crate) fn emit_js_wasm_bindings(
             js_ts_type(checked, &f.ret_type)
         ));
     }
+    if uses_dm_any {
+        mjs = format!("{}{}", crate::bindgen_req::JS_TDIV_HELPERS, mjs);
+    }
+    mjs.push_str(&methods);
     mjs.push_str("  };\n}\n");
     dts.push_str(&format!(
         "}}\nexport function load{name}(wasmBytesOrUrl?: ArrayBuffer | ArrayBufferView | string | URL): Promise<{name}Exports>;\n",
@@ -291,10 +319,16 @@ pub(crate) fn emit_ts_wasm_bindings(
         stem = stem
     ));
     if used_direct {
-        ts.push_str("\treturn {\n");
+        let mut methods = String::new();
+        let mut uses_dm_any = false;
         for f in exports {
-            ts.push_str(&emit_js_wrapper_method(checked, f));
+            methods.push_str(&emit_js_wrapper_method(checked, f, &mut uses_dm_any));
         }
+        if uses_dm_any {
+            ts = format!("{}{}", crate::bindgen_req::JS_TDIV_HELPERS, ts);
+        }
+        ts.push_str("\treturn {\n");
+        ts.push_str(&methods);
         ts.push_str("\t} as unknown as ");
         ts.push_str(&capitalize(stem));
         ts.push_str("Exports;\n}\n");

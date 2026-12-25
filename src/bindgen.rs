@@ -356,9 +356,13 @@ fn emit_python_bindings(
         py.push_str(&format!("_LIB.{}.argtypes = [{}]\n", sym, argtypes.join(", ")));
         py.push_str(&format!("_LIB.{}.restype = {}\n", sym, ret));
         let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-        let req_checks = crate::bindgen_req::emit_python_requires(checked, f);
+        let arg_checks = crate::bindgen_req::emit_python_arg_checks(f);
+        let (req_checks, _skipped, uses_dm) = crate::bindgen_req::emit_python_requires(checked, f);
+        if uses_dm && !py.contains("def _fang_tdiv(") {
+            py.push_str(crate::bindgen_req::PY_TDIV_HELPERS);
+        }
         py.push_str(&format!("def {}({}):\n", f.name, pnames.join(", ")));
-        for chk in req_checks {
+        for chk in arg_checks.into_iter().chain(req_checks) {
             py.push_str(&format!("    {}\n", chk));
         }
         py.push_str(&format!("    return _LIB.{}({})\n\n", sym, call_args.join(", ")));
@@ -404,6 +408,10 @@ fn emit_go_bindings(
                 params.push(format!("{} {}", p.name, go_type(&p.ty)));
                 args.push(format!("C.{}({})", go_cgo_type(&p.ty), p.name));
             }
+        }
+        let (go_reqs, _) = crate::bindgen_req::emit_go_requires(checked, f);
+        for chk in go_reqs {
+            preamble.push_str(&format!("\t{}\n", chk));
         }
         let gname = capitalize(&f.name);
         if f.ret_type == Type::Unit {

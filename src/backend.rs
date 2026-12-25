@@ -355,7 +355,13 @@ impl<'a> RustEmitter<'a> {
     }
 
     fn emit_struct(&mut self, s: &StructDef) {
-        self.line("#[derive(Debug, Clone, Copy, PartialEq)]");
+        let mut seen = std::collections::HashSet::new();
+        let copy = s.fields.iter().all(|f| type_is_copy(self.checked, &f.ty, &mut seen));
+        if copy {
+            self.line("#[derive(Debug, Clone, Copy, PartialEq)]");
+        } else {
+            self.line("#[derive(Debug, Clone, PartialEq)]");
+        }
         let vis = if s.is_pub { "pub " } else { "" };
         self.line(&format!("{}struct {} {{", vis, s.name));
         self.indent += 1;
@@ -367,7 +373,17 @@ impl<'a> RustEmitter<'a> {
     }
 
     fn emit_enum(&mut self, e: &EnumDef) {
-        self.line("#[derive(Debug, Clone, Copy, PartialEq)]");
+        let mut seen = std::collections::HashSet::new();
+        let copy = e.variants.iter().all(|v| {
+            v.payload
+                .as_ref()
+                .is_none_or(|ty| type_is_copy(self.checked, ty, &mut seen))
+        });
+        if copy {
+            self.line("#[derive(Debug, Clone, Copy, PartialEq)]");
+        } else {
+            self.line("#[derive(Debug, Clone, PartialEq)]");
+        }
         let vis = if e.is_pub { "pub " } else { "" };
         self.line(&format!("{}enum {} {{", vis, e.name));
         self.indent += 1;
@@ -610,5 +626,42 @@ fn walk_expr_io(e: &Expr, flags: &mut (bool, bool, bool, bool)) {
         }
         ExprKind::EnumLit { payload: Some(p), .. } => walk_expr_io(p, flags),
         _ => {}
+    }
+}
+
+fn type_is_copy(
+    checked: &CheckedProgram,
+    ty: &Type,
+    seen: &mut std::collections::HashSet<String>,
+) -> bool {
+    match ty {
+        Type::Vec(_) | Type::String | Type::MutSlice(_) => false,
+        Type::Array(inner, _) => type_is_copy(checked, inner, seen),
+        Type::Struct(name) => {
+            if !seen.insert(name.clone()) {
+                return true;
+            }
+            let ok = checked
+                .struct_map
+                .get(name)
+                .is_none_or(|d| d.fields.iter().all(|f| type_is_copy(checked, &f.ty, seen)));
+            seen.remove(name);
+            ok
+        }
+        Type::Enum(name) => {
+            if !seen.insert(name.clone()) {
+                return true;
+            }
+            let ok = checked.enum_map.get(name).is_none_or(|d| {
+                d.variants.iter().all(|v| {
+                    v.payload
+                        .as_ref()
+                        .is_none_or(|pty| type_is_copy(checked, pty, seen))
+                })
+            });
+            seen.remove(name);
+            ok
+        }
+        _ => true,
     }
 }

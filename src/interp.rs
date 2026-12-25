@@ -198,11 +198,11 @@ impl<'a> Interp<'a> {
                     value,
                     ..
                 } => {
-                    let idx = self.eval_expr(index, env)?.as_int()?;
+                    let val = self.eval_expr(value, env)?;
                     if let Some(rv) = self.pending_return.take() {
                         return Ok(Flow::Return(rv));
                     }
-                    let val = self.eval_expr(value, env)?;
+                    let idx = self.eval_expr(index, env)?.as_int()?;
                     if let Some(rv) = self.pending_return.take() {
                         return Ok(Flow::Return(rv));
                     }

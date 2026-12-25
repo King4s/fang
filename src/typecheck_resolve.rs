@@ -229,6 +229,15 @@ pub(crate) fn check_method_call(
                     ));
                 }
             }
+        } else {
+            tc.errors.push(Diagnostic::error(
+                "E0245",
+                format!(
+                    "mutating method '{}' requires a direct 'let mut' variable receiver",
+                    method
+                ),
+                span,
+            ));
         }
     };
     match (&rty, method) {

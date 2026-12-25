@@ -40,7 +40,12 @@ impl<'a> VcGen<'a> {
                 }
                 return self.fresh_sym("str", &Type::String);
             }
-            "str_len" => return self.fresh_sym("strlen", &Type::Usize),
+            "str_len" => {
+                for a in args {
+                    let _ = self.eval_expr(a, check_runtime);
+                }
+                return self.fresh_sym("strlen", &Type::Usize);
+            }
             "fs_write" => {
                 for a in args {
                     let _ = self.eval_expr(a, check_runtime);
