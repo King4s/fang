@@ -15,6 +15,7 @@ pub fn parse_source_with_file(source: &str, file_id: usize) -> Result<Program, D
         pos: 0,
         next_id: 1,
         allow_struct_lit: true,
+        depth: 0,
     };
     parser.parse_program()
 }
@@ -30,20 +31,40 @@ pub fn parse_source_with_ids(
         pos: 0,
         next_id: *next_id,
         allow_struct_lit: true,
+        depth: 0,
     };
     let prog = parser.parse_program()?;
     *next_id = parser.next_id;
     Ok(prog)
 }
 
+pub(crate) const MAX_PARSE_DEPTH: usize = 48;
+
 pub(crate) struct Parser {
     pub(crate) tokens: Vec<Token>,
     pub(crate) pos: usize,
     pub(crate) next_id: usize,
     pub(crate) allow_struct_lit: bool,
+    pub(crate) depth: usize,
 }
 
 impl Parser {
+    pub(crate) fn enter_depth(&mut self, span: Span) -> Result<(), Diagnostic> {
+        self.depth += 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            return Err(Diagnostic::error(
+                "E0115",
+                format!("expression/block nesting exceeds maximum depth ({})", MAX_PARSE_DEPTH),
+                span,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn exit_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
     pub(crate) fn fresh_id(&mut self) -> usize {
         let id = self.next_id;
         self.next_id += 1;
@@ -425,6 +446,13 @@ impl Parser {
 
     pub(crate) fn parse_block(&mut self) -> Result<Block, Diagnostic> {
         let open = self.expect(TokenKind::LBrace, "'{'")?;
+        self.enter_depth(open.span)?;
+        let res = self.parse_block_inner(open);
+        self.exit_depth();
+        res
+    }
+
+    fn parse_block_inner(&mut self, open: Token) -> Result<Block, Diagnostic> {
         let mut stmts = Vec::new();
         let mut tail = None;
 

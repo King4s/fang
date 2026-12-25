@@ -10,6 +10,26 @@ use crate::backend::{Backend, BuildArtifact, CodegenOptions};
 /// Portable C11 backend (no `rustc` required to compile the emitted `.c` file).
 pub struct CBackend;
 
+impl CBackend {
+    /// Emit C11 source, returning an error instead of silently substituting `0` for unsupported
+    /// Fang constructs (such as `Vec`, `String`, `Try`, or `Forall`).
+    pub fn try_emit_source(checked: &CheckedProgram, skip_main: bool) -> Result<String, String> {
+        let mut e = CEmitter {
+            checked,
+            out: String::new(),
+            indent: 0,
+            skip_main,
+            errors: Vec::new(),
+        };
+        e.emit_program();
+        if !e.errors.is_empty() {
+            e.errors.dedup();
+            return Err(format!("C11 backend unsupported constructs: {}", e.errors.join("; ")));
+        }
+        Ok(e.out)
+    }
+}
+
 impl Backend for CBackend {
     fn name(&self) -> &'static str {
         "c11"
@@ -20,6 +40,8 @@ impl Backend for CBackend {
             checked,
             out: String::new(),
             indent: 0,
+            skip_main: false,
+            errors: Vec::new(),
         };
         e.emit_program();
         e.out
@@ -30,7 +52,7 @@ impl Backend for CBackend {
         checked: &CheckedProgram,
         opts: &CodegenOptions,
     ) -> Result<BuildArtifact, String> {
-        let c_code = self.emit_source(checked, opts);
+        let c_code = Self::try_emit_source(checked, false)?;
         let c_path = opts
             .emit_rs
             .clone()
@@ -82,6 +104,8 @@ struct CEmitter<'a> {
     checked: &'a CheckedProgram,
     out: String,
     indent: usize,
+    skip_main: bool,
+    errors: Vec<String>,
 }
 
 impl<'a> CEmitter<'a> {
@@ -115,7 +139,9 @@ impl<'a> CEmitter<'a> {
                     continue;
                 }
             }
-            self.line(&format!("static const {} {} = {};", c_type(&c.ty), c.name, self.fmt_expr(&c.value)));
+            let ct = self.c_ty(&c.ty);
+            let cv = self.fmt_expr(&c.value);
+            self.line(&format!("static const {} {} = {};", ct, c.name, cv));
         }
         for s in &self.checked.program.structs {
             self.emit_struct(s);
@@ -125,11 +151,15 @@ impl<'a> CEmitter<'a> {
         }
         for f in &self.checked.program.functions {
             if f.name != "main" {
-                self.line(&format!("{};", self.fn_sig(f)));
+                let sig = self.fn_sig(f);
+                self.line(&format!("{};", sig));
             }
         }
         self.out.push('\n');
         for f in &self.checked.program.functions {
+            if self.skip_main && f.name == "main" {
+                continue;
+            }
             self.emit_fn(f);
         }
     }
@@ -138,7 +168,8 @@ impl<'a> CEmitter<'a> {
         self.line("typedef struct {");
         self.indent += 1;
         for fld in &s.fields {
-            self.line(&format!("{} {};", c_type(&fld.ty), fld.name));
+            let ct = self.c_ty(&fld.ty);
+            self.line(&format!("{} {};", ct, fld.name));
         }
         self.indent -= 1;
         self.line(&format!("}} {};\n", s.name));
@@ -152,7 +183,8 @@ impl<'a> CEmitter<'a> {
         self.indent += 1;
         for v in &e.variants {
             if let Some(ty) = &v.payload {
-                self.line(&format!("{} {};", c_type(ty), v.name));
+                let ct = self.c_ty(ty);
+                self.line(&format!("{} {};", ct, v.name));
             }
         }
         self.indent -= 1;
@@ -161,7 +193,22 @@ impl<'a> CEmitter<'a> {
         self.line(&format!("}} {};\n", e.name));
     }
 
-    fn fn_sig(&self, f: &Function) -> String {
+    fn c_ty(&mut self, ty: &Type) -> String {
+        match ty {
+            Type::Struct(name) | Type::Enum(name) => name.clone(),
+            Type::Vec(_) => {
+                self.errors.push("Vec<T> is not supported by the C11 backend".into());
+                "void*".into()
+            }
+            Type::String => {
+                self.errors.push("String is not supported by the C11 backend".into());
+                "const char*".into()
+            }
+            _ => c_type(ty).to_string(),
+        }
+    }
+
+    fn fn_sig(&mut self, f: &Function) -> String {
         if f.name == "main" {
             return "int main(void)".into();
         }
@@ -171,7 +218,8 @@ impl<'a> CEmitter<'a> {
                 params.push(format!("const uint8_t* {}", p.name));
                 params.push(format!("size_t {}_len", p.name));
             } else {
-                params.push(format!("{} {}", c_type(&p.ty), p.name));
+                let ct = self.c_ty(&p.ty);
+                params.push(format!("{} {}", ct, p.name));
             }
         }
         let plist = if params.is_empty() {
@@ -179,11 +227,13 @@ impl<'a> CEmitter<'a> {
         } else {
             params.join(", ")
         };
-        format!("{} {}({})", c_type(&f.ret_type), f.name, plist)
+        let rt = self.c_ty(&f.ret_type);
+        format!("{} {}({})", rt, f.name, plist)
     }
 
     fn emit_fn(&mut self, f: &Function) {
-        self.line(&format!("{} {{", self.fn_sig(f)));
+        let sig = self.fn_sig(f);
+        self.line(&format!("{} {{", sig));
         self.indent += 1;
         self.emit_block(&f.body, f.ret_type != Type::Unit);
         if f.name == "main" {
@@ -222,7 +272,8 @@ impl<'a> CEmitter<'a> {
         else_branch: Option<&Block>,
         return_tail: bool,
     ) {
-        self.line(&format!("if ({}) {{", self.fmt_expr(cond)));
+        let c_s = self.fmt_expr(cond);
+        self.line(&format!("if ({}) {{", c_s));
         self.indent += 1;
         self.emit_block(then_branch, return_tail);
         self.indent -= 1;
@@ -247,29 +298,37 @@ impl<'a> CEmitter<'a> {
     fn emit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Let { name, ty, value, .. } => {
-                let t = ty.as_ref().unwrap_or_else(|| self.checked.expr_type(value));
-                if let Type::Array(elem, n) = t {
+                let t = ty.as_ref().unwrap_or_else(|| self.checked.expr_type(value)).clone();
+                if let Type::Array(elem, n) = &t {
                     if let ExprKind::ArrayLit(es) = &value.kind {
                         let vals: Vec<String> = es.iter().map(|e| self.fmt_expr(e)).collect();
-                        self.line(&format!("{} {}[{}] = {{{}}};", c_type(elem), name, n, vals.join(", ")));
+                        let ct = self.c_ty(elem);
+                        self.line(&format!("{} {}[{}] = {{{}}};", ct, name, n, vals.join(", ")));
                         return;
                     }
                     if let ExprKind::ByteStr(bytes) = &value.kind {
                         let vals: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
-                        self.line(&format!("{} {}[{}] = {{{}}};", c_type(elem), name, n, vals.join(", ")));
+                        let ct = self.c_ty(elem);
+                        self.line(&format!("{} {}[{}] = {{{}}};", ct, name, n, vals.join(", ")));
                         return;
                     }
                 }
-                self.line(&format!("{} {} = {};", c_type(t), name, self.fmt_expr(value)));
+                let ct = self.c_ty(&t);
+                let val_s = self.fmt_expr(value);
+                self.line(&format!("{} {} = {};", ct, name, val_s));
             }
             Stmt::Assign { name, value, .. } => {
-                self.line(&format!("{} = {};", name, self.fmt_expr(value)));
+                let v_s = self.fmt_expr(value);
+                self.line(&format!("{} = {};", name, v_s));
             }
             Stmt::IndexAssign { target, index, value, .. } => {
-                self.line(&format!("{}[{}] = {};", target, self.fmt_expr(index), self.fmt_expr(value)));
+                let i_s = self.fmt_expr(index);
+                let v_s = self.fmt_expr(value);
+                self.line(&format!("{}[{}] = {};", target, i_s, v_s));
             }
             Stmt::FieldAssign { target, field, value, .. } => {
-                self.line(&format!("{}.{} = {};", target, field, self.fmt_expr(value)));
+                let v_s = self.fmt_expr(value);
+                self.line(&format!("{}.{} = {};", target, field, v_s));
             }
             Stmt::For { var, start, end, body, .. } => {
                 let s = self.fmt_expr(start);
@@ -281,7 +340,8 @@ impl<'a> CEmitter<'a> {
                 self.line("}");
             }
             Stmt::While { cond, body, .. } => {
-                self.line(&format!("while ({}) {{", self.fmt_expr(cond)));
+                let c_s = self.fmt_expr(cond);
+                self.line(&format!("while ({}) {{", c_s));
                 self.indent += 1;
                 self.emit_block(body, false);
                 self.indent -= 1;
@@ -290,7 +350,8 @@ impl<'a> CEmitter<'a> {
             Stmt::Break(_) => self.line("break;"),
             Stmt::Continue(_) => self.line("continue;"),
             Stmt::Return { value: Some(v), .. } => {
-                self.line(&format!("return {};", self.fmt_expr(v)));
+                let v_s = self.fmt_expr(v);
+                self.line(&format!("return {};", v_s));
             }
             Stmt::Return { value: None, .. } => self.line("return;"),
             Stmt::Print { expr, newline, .. } => {
@@ -301,24 +362,26 @@ impl<'a> CEmitter<'a> {
                     _ => "%lld",
                 };
                 let nl = if *newline { "\\n" } else { "" };
+                let e_s = self.fmt_expr(expr);
                 if self.checked.expr_type(expr).is_int() {
-                    self.line(&format!("printf(\"{}{}\", (long long)({}));", fmt, nl, self.fmt_expr(expr)));
+                    self.line(&format!("printf(\"{}{}\", (long long)({}));", fmt, nl, e_s));
                 } else {
-                    self.line(&format!("printf(\"{}{}\", {});", fmt, nl, self.fmt_expr(expr)));
+                    self.line(&format!("printf(\"{}{}\", {});", fmt, nl, e_s));
                 }
             }
             Stmt::Expr(e) => {
                 if let ExprKind::If { cond, then_branch, else_branch } = &e.kind {
                     self.emit_if(cond, then_branch, else_branch.as_ref(), false);
                 } else {
-                    self.line(&format!("{};", self.fmt_expr(e)));
+                    let e_s = self.fmt_expr(e);
+                    self.line(&format!("{};", e_s));
                 }
             }
             Stmt::Assert { .. } | Stmt::Assume { .. } => {}
         }
     }
 
-    fn fmt_expr(&self, expr: &Expr) -> String {
+    fn fmt_expr(&mut self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::IntLit(n) => format!("{}LL", n),
             ExprKind::FloatLit(s) => s.clone(),
@@ -353,8 +416,18 @@ impl<'a> CEmitter<'a> {
                 if callee == "sqrt_f64" && args.len() == 1 {
                     return format!("sqrt({})", self.fmt_expr(&args[0]));
                 }
+                if matches!(callee.as_str(), "vec_new" | "str_from" | "str_concat" | "str_len" | "read_line" | "fs_read" | "fs_write" | "read_i64") {
+                    self.errors.push(format!("builtin '{}' is not supported by the C11 backend", callee));
+                }
                 let a: Vec<String> = args.iter().map(|e| self.fmt_expr(e)).collect();
                 format!("{}({})", callee, a.join(", "))
+            }
+            ExprKind::StructLit { name, fields } => {
+                let inits: Vec<String> = fields
+                    .iter()
+                    .map(|(k, v)| format!(".{} = {}", k, self.fmt_expr(v)))
+                    .collect();
+                format!("(({}){{ {} }})", name, inits.join(", "))
             }
             ExprKind::Index { base, index } => format!("{}[{}]", self.fmt_expr(base), self.fmt_expr(index)),
             ExprKind::Len(base) => format!("{}_len", self.fmt_expr(base)),
@@ -395,7 +468,26 @@ impl<'a> CEmitter<'a> {
                 }
                 out
             }
-            _ => "0".into(),
+            ExprKind::MethodCall { method, .. } => {
+                self.errors.push(format!("method '.{}()' is not supported by the C11 backend", method));
+                "0".into()
+            }
+            ExprKind::Try(_) => {
+                self.errors.push("'?' operator is not supported by the C11 backend".into());
+                "0".into()
+            }
+            ExprKind::ArrayLit(_) | ExprKind::ByteStr(_) => {
+                self.errors.push("inline array/byte-string literal is not supported in this C11 expression context".into());
+                "0".into()
+            }
+            ExprKind::Forall { .. } => {
+                self.errors.push("'forall' is not supported by the C11 backend".into());
+                "0".into()
+            }
+            ExprKind::Result => {
+                self.errors.push("'result' cannot be emitted in C11 code".into());
+                "0".into()
+            }
         }
     }
 }

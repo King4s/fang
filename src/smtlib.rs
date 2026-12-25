@@ -30,6 +30,9 @@ pub fn vc_to_smtlib2(vc: &VerificationCondition) -> String {
     for v in &bools {
         out.push_str(&format!("(declare-const {} Bool)\n", sanitize_sym(v)));
     }
+    if vc_uses_int_div_mod(vc) {
+        out.push_str(TDIV_TREM_DEFS);
+    }
     for p in &vc.premises {
         out.push_str(&format!("(assert {})\n", fmt_formula(p)));
     }
@@ -96,6 +99,52 @@ fn parse_z3_model(output: &str) -> Vec<(String, String)> {
         i += 1;
     }
     res
+}
+
+pub(crate) const TDIV_TREM_DEFS: &str = "\
+(define-fun __fang_tdiv ((a Int) (b Int)) Int (ite (>= a 0) (div a b) (ite (= (mod a b) 0) (div a b) (ite (> b 0) (+ (div a b) 1) (- (div a b) 1)))))\n\
+(define-fun __fang_trem ((a Int) (b Int)) Int (- a (* (__fang_tdiv a b) b)))\n";
+
+pub(crate) fn vc_uses_int_div_mod(vc: &VerificationCondition) -> bool {
+    vc.premises.iter().any(formula_uses_int_div_mod) || formula_uses_int_div_mod(&vc.goal)
+}
+
+fn formula_uses_int_div_mod(f: &Formula) -> bool {
+    match f {
+        Formula::Bool(_) | Formula::Atom(_) => false,
+        Formula::Eq(a, b)
+        | Formula::Ne(a, b)
+        | Formula::Lt(a, b)
+        | Formula::Le(a, b)
+        | Formula::Gt(a, b)
+        | Formula::Ge(a, b) => term_uses_int_div_mod(a) || term_uses_int_div_mod(b),
+        Formula::Not(a) => formula_uses_int_div_mod(a),
+        Formula::And(vs) | Formula::Or(vs) => vs.iter().any(formula_uses_int_div_mod),
+        Formula::Implies(a, b) => formula_uses_int_div_mod(a) || formula_uses_int_div_mod(b),
+        Formula::Forall { lo, hi, body, .. } => {
+            term_uses_int_div_mod(lo) || term_uses_int_div_mod(hi) || formula_uses_int_div_mod(body)
+        }
+    }
+}
+
+fn term_uses_int_div_mod(t: &Term) -> bool {
+    match t {
+        Term::Div(_, _) | Term::Mod(_, _) => true,
+        Term::Int(_) | Term::Var(_) => false,
+        Term::Add(a, b) | Term::Sub(a, b) | Term::Mul(a, b) | Term::Select(a, b) => {
+            term_uses_int_div_mod(a) || term_uses_int_div_mod(b)
+        }
+        Term::Store(a, b, c) => {
+            term_uses_int_div_mod(a) || term_uses_int_div_mod(b) || term_uses_int_div_mod(c)
+        }
+        Term::Neg(a) | Term::Len(a) | Term::Field(a, _) | Term::Tag(a) | Term::Payload(a) => {
+            term_uses_int_div_mod(a)
+        }
+        Term::Ite(c, th, el) => {
+            formula_uses_int_div_mod(c) || term_uses_int_div_mod(th) || term_uses_int_div_mod(el)
+        }
+        Term::App(_, args) => args.iter().any(term_uses_int_div_mod),
+    }
 }
 
 pub(crate) fn sanitize_sym(s: &str) -> String {
@@ -220,8 +269,8 @@ fn fmt_term(t: &Term) -> String {
         Term::Add(a, b) => format!("(+ {} {})", fmt_term(a), fmt_term(b)),
         Term::Sub(a, b) => format!("(- {} {})", fmt_term(a), fmt_term(b)),
         Term::Mul(a, b) => format!("(* {} {})", fmt_term(a), fmt_term(b)),
-        Term::Div(a, b) => format!("(div {} {})", fmt_term(a), fmt_term(b)),
-        Term::Mod(a, b) => format!("(mod {} {})", fmt_term(a), fmt_term(b)),
+        Term::Div(a, b) => format!("(__fang_tdiv {} {})", fmt_term(a), fmt_term(b)),
+        Term::Mod(a, b) => format!("(__fang_trem {} {})", fmt_term(a), fmt_term(b)),
         Term::Neg(a) => format!("(- {})", fmt_term(a)),
         Term::Ite(c, th, el) => format!("(ite {} {} {})", fmt_formula(c), fmt_term(th), fmt_term(el)),
         other => sanitize_sym(&other.to_string()),

@@ -503,32 +503,25 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             return Ok(());
         }
         let lty = self.c.checked.expr_type(lhs).clone();
-        self.emit_expr(lhs)?;
-        self.emit_expr(rhs)?;
+        let rty = self.c.checked.expr_type(rhs).clone();
         let is_64 = matches!(lty, Type::I64 | Type::U64);
         let is_f64 = lty == Type::F64;
         let is_u = lty.is_unsigned();
         if is_f64 && op == BinOp::Mod {
-            // IEEE-754 truncated remainder matching Rust `%` / C `fmod`: a - trunc(a / b) * b.
-            let la = self.alloc_local(0x7C);
-            let lb = self.alloc_local(0x7C);
-            self.code.push(0x21); // local.set lb (rhs)
-            push_uleb32(&mut self.code, lb);
-            self.code.push(0x21); // local.set la (lhs)
-            push_uleb32(&mut self.code, la);
-            self.code.push(0x20); // local.get la
-            push_uleb32(&mut self.code, la);
-            self.code.push(0x20); // local.get la
-            push_uleb32(&mut self.code, la);
-            self.code.push(0x20); // local.get lb
-            push_uleb32(&mut self.code, lb);
-            self.code.push(0xA3); // f64.div
-            self.code.push(0x9D); // f64.trunc
-            self.code.push(0x20); // local.get lb
-            push_uleb32(&mut self.code, lb);
-            self.code.push(0xA2); // f64.mul
-            self.code.push(0xA1); // f64.sub
-            return Ok(());
+            return Err(
+                "f64 '%' requires exact IEEE-754 fmod (falling back to wasm32/native backend)"
+                    .into(),
+            );
+        }
+        self.emit_expr(lhs)?;
+        self.emit_expr(rhs)?;
+        if matches!(op, BinOp::Shl | BinOp::Shr) {
+            let r_is_64 = matches!(rty, Type::I64 | Type::U64);
+            if is_64 && !r_is_64 {
+                self.code.push(0xAD); // i64.extend_i32_u
+            } else if !is_64 && r_is_64 {
+                self.code.push(0xA7); // i32.wrap_i64
+            }
         }
         let opcode = if is_f64 {
             match op {
@@ -567,6 +560,24 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             }
         };
         self.code.push(opcode);
+        if op == BinOp::Shl {
+            match lty {
+                Type::U8 => {
+                    self.code.push(0x41);
+                    push_sleb32(&mut self.code, 0xFF);
+                    self.code.push(0x71); // i32.and
+                }
+                Type::U16 => {
+                    self.code.push(0x41);
+                    push_sleb32(&mut self.code, 0xFFFF);
+                    self.code.push(0x71); // i32.and
+                }
+                Type::I16 => {
+                    self.code.extend_from_slice(&[0x41, 0x10, 0x74, 0x41, 0x10, 0x75]);
+                }
+                _ => {}
+            }
+        }
         Ok(())
     }
 

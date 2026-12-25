@@ -163,10 +163,11 @@ pub fn trunc_rt(x: f64) -> bool
 }
 "#,
     );
+}
 
-    assert_rejected(
-        "conservative_gt_constant",
-        r#"
+#[test]
+fn conservative_gt_constant_builtin_rejects_z3_proves() {
+    let src = r#"
 #[total]
 pub fn gt_one_implies_pos(x: f64) -> bool
     requires { x > 1.0 }
@@ -174,8 +175,14 @@ pub fn gt_one_implies_pos(x: f64) -> bool
 {
     x > 0.0
 }
-"#,
-    );
+"#;
+    let checked = check_source(src).unwrap();
+    let rep = verify_program(&checked, SolverMode::Builtin);
+    assert!(!rep.is_ok(), "builtin conservative model should reject x > 1.0 ==> x > 0.0");
+    if has_z3() {
+        let zrep = verify_program(&checked, SolverMode::Z3);
+        assert!(zrep.is_ok(), "Z3 Float64 theory should prove x > 1.0 ==> x > 0.0: {:?}", zrep.failures);
+    }
 }
 
 #[test]
@@ -349,9 +356,11 @@ fn c11_and_wasm_support_f64_mod() {
         assert!(run_status.success(), "compiled C11 rem_f64(5.5, 2.0) != 1.5");
     }
 
-    let wasm_bytes = compile_to_wasm_bytes(&checked).expect("WASM compile for f64 % failed");
-    assert!(wasm_bytes.len() > 8);
-    assert_eq!(&wasm_bytes[..4], b"\0asm", "expected valid WASM magic header");
+    let wasm_res = compile_to_wasm_bytes(&checked);
+    assert!(
+        wasm_res.is_err(),
+        "direct WASM must decline inaccurate f64 '%' so bindgen falls back to exact wasm32 fmod"
+    );
 }
 
 fn assert_balanced_parens(s: &str) {

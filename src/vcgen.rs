@@ -14,6 +14,8 @@ pub fn generate_vcs(checked: &CheckedProgram) -> Vec<VerificationCondition> {
         current_fn: None,
         env: HashMap::new(),
         var_types: HashMap::new(),
+        param_entry_env: HashMap::new(),
+        scope_shadows: Vec::new(),
         path_conds: Vec::new(),
         seq_facts: Vec::new(),
         f64_axiom_pairs: BTreeSet::new(),
@@ -39,6 +41,8 @@ pub(crate) struct VcGen<'a> {
     pub(crate) current_fn: Option<&'a Function>,
     pub(crate) env: HashMap<String, SymVal>,
     pub(crate) var_types: HashMap<String, Type>,
+    pub(crate) param_entry_env: HashMap<String, SymVal>,
+    pub(crate) scope_shadows: Vec<HashMap<String, (Option<SymVal>, Option<Type>)>>,
     pub(crate) path_conds: Vec<Formula>,
     pub(crate) seq_facts: Vec<Formula>,
     pub(crate) f64_axiom_pairs: BTreeSet<(String, String)>,
@@ -126,6 +130,8 @@ impl<'a> VcGen<'a> {
         self.current_fn = Some(f);
         self.env.clear();
         self.var_types.clear();
+        self.param_entry_env.clear();
+        self.scope_shadows.clear();
         self.path_conds.clear();
         self.seq_facts.clear();
         self.f64_axiom_pairs.clear();
@@ -174,6 +180,7 @@ impl<'a> VcGen<'a> {
             };
             self.env.insert(p.name.clone(), val);
         }
+        self.param_entry_env = self.env.clone();
 
         for req in &f.requires {
             let cond = self.eval_formula(req, false);
@@ -188,8 +195,23 @@ impl<'a> VcGen<'a> {
         self.current_fn = None;
     }
 
-    fn check_postconditions(&mut self, f: &Function, ret_val: &SymVal, _span: Span) {
+    pub(crate) fn check_postconditions(&mut self, f: &Function, ret_val: &SymVal, _span: Span) {
+        let saved_env = self.env.clone();
         let prev_res = self.result_val.replace(ret_val.clone());
+        for p in &f.params {
+            if matches!(p.ty, Type::MutSlice(_)) {
+                for frame in &self.scope_shadows {
+                    if let Some((orig, _)) = frame.get(&p.name) {
+                        if let Some(val) = orig {
+                            self.env.insert(p.name.clone(), val.clone());
+                        }
+                        break;
+                    }
+                }
+            } else if let Some(entry_val) = self.param_entry_env.get(&p.name) {
+                self.env.insert(p.name.clone(), entry_val.clone());
+            }
+        }
         for ens in &f.ensures {
             let goal = self.eval_formula(ens, false);
             self.emit(
@@ -200,10 +222,11 @@ impl<'a> VcGen<'a> {
             );
         }
         self.result_val = prev_res;
+        self.env = saved_env;
     }
 
     pub(crate) fn eval_block(&mut self, block: &Block) -> Option<SymVal> {
-        let saved_keys: BTreeSet<String> = self.env.keys().cloned().collect();
+        self.scope_shadows.push(HashMap::new());
         for stmt in &block.stmts {
             if self.terminated {
                 break;
@@ -215,14 +238,19 @@ impl<'a> VcGen<'a> {
         } else {
             None
         };
-        let outer_keys: Vec<String> = self
-            .env
-            .keys()
-            .filter(|k| !saved_keys.contains(*k))
-            .cloned()
-            .collect();
-        for k in outer_keys {
-            self.env.remove(&k);
+        if let Some(shadows) = self.scope_shadows.pop() {
+            for (k, (old_val, old_ty)) in shadows {
+                if let Some(v) = old_val {
+                    self.env.insert(k.clone(), v);
+                } else {
+                    self.env.remove(&k);
+                }
+                if let Some(t) = old_ty {
+                    self.var_types.insert(k, t);
+                } else {
+                    self.var_types.remove(&k);
+                }
+            }
         }
         tail
     }
@@ -232,6 +260,11 @@ impl<'a> VcGen<'a> {
             Stmt::Let { name, value, .. } => {
                 let val = self.eval_expr(value, true);
                 let ty = self.checked.expr_type(value).clone();
+                if let Some(frame) = self.scope_shadows.last_mut() {
+                    frame
+                        .entry(name.clone())
+                        .or_insert_with(|| (self.env.get(name).cloned(), self.var_types.get(name).cloned()));
+                }
                 self.var_types.insert(name.clone(), ty);
                 self.env.insert(name.clone(), val);
             }
@@ -335,6 +368,18 @@ impl<'a> VcGen<'a> {
                 self.path_conds.push(f);
             }
             Stmt::Break(_) => {
+                if let Some(ctx) = self.loop_stack.last() {
+                    let invariants = ctx.invariants.clone();
+                    for inv in &invariants {
+                        let goal = self.eval_formula(inv, false);
+                        self.emit(
+                            VcKind::LoopInvariantPreserved,
+                            "loop invariant holds on break",
+                            inv.span,
+                            goal,
+                        );
+                    }
+                }
                 self.terminated = true;
             }
             Stmt::Continue(_) => {
@@ -425,6 +470,8 @@ pub(crate) fn extract_fn_contract_formulas(
         current_fn: Some(f),
         env: HashMap::new(),
         var_types: HashMap::new(),
+        param_entry_env: HashMap::new(),
+        scope_shadows: Vec::new(),
         path_conds: Vec::new(),
         seq_facts: Vec::new(),
         f64_axiom_pairs: BTreeSet::new(),

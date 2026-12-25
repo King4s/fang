@@ -55,7 +55,7 @@ Measured by `fang eval` against the locked suite in [`benchmarks/history.jsonl`]
 
 Every stage below is written in `#[total]` Fang, formally verified with `verify_program`, and executed against real inputs in `tests/`:
 
-> **Soundness notice (`2026.12.25+2035`):** Earlier versions modeled `f64` as integers during verification, allowing false proofs involving fractional values, rounding, `NaN`, and `Inf` (integer/slice/byte-only code was unaffected). Thanks to Tomasz Brodzikowski for reporting and diagnosing this. `f64` now uses a conservative IEEE-754 uninterpreted model (guards like `b != 0.0`, `x >= 0.0`, and cast bounds prove cleanly; rounding-sensitive properties are rejected rather than falsely proved). Regenerate any proof certificates for modules that use `f64`. For exact arithmetic proofs, use `std/fixed.fg`.
+> **Soundness notice (`2026.12.25+2125`):** Earlier versions had soundness bugs in both `f64` verification (modeled as integers prior to `2026.12.25+2035`) and integer/array VC generation (16 cases reported in `Fang-raport-2`: `&&`/`||` path-condition pop, `&mut [T]` postconditions before havoc, `break` invariant checks, `for`+`break` guard, incomplete `collect_modified_vars`/`block_has_break`, variable/parameter shadowing, `?` early-return postconditions, `&mut` local aliasing, and Euclidean `div`/`mod` in SMT-LIB2). All are now fixed and locked in regression tests. Thanks to **Tomasz Brodzikowski** for reporting and diagnosing both sets of bugs. Please re-verify prior modules and regenerate proof certificates (`fang cert`). For exact fixed-point arithmetic proofs, use `std/fixed.fg`.
 
 | Stage | Test File | What It Verifies |
 |---:|---|---|

@@ -338,6 +338,21 @@ pub fn run_autonomous_loop(cfg: &LoopConfig) -> Result<JsonValue, String> {
     let Some(improve_cmd) = cfg.improve_cmd.as_deref() else {
         return Err("missing --improve-cmd for autonomous loop (or use --plan / --judge)".into());
     };
+    if cfg.git_guard {
+        let out = Command::new("git")
+            .args(["status", "--porcelain"])
+            .output()
+            .map_err(|e| format!("failed to run git status for --git-guard: {}", e))?;
+        if !out.status.success() {
+            return Err("git status failed; refusing --git-guard".into());
+        }
+        if !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
+            return Err(
+                "refusing --git-guard on dirty git working tree; commit or stash changes first"
+                    .into(),
+            );
+        }
+    }
 
     let started = Instant::now();
     let baseline = run_scorecard();

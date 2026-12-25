@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::ast::{Block, Expr, ExprKind, Span, Stmt};
+use crate::ast::{Block, CheckedProgram, Expr, ExprKind, Span, Stmt, Type};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Term {
@@ -230,76 +230,165 @@ pub fn merge_sym_val(cond: &Formula, t: &SymVal, e: &SymVal) -> SymVal {
     ))
 }
 
-pub fn collect_modified_vars(block: &Block, out: &mut BTreeSet<String>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Let { value, .. } => {
-                collect_modified_in_expr(value, out);
-            }
-            Stmt::Assign { name, value, .. } => {
-                out.insert(name.clone());
-                collect_modified_in_expr(value, out);
-            }
-            Stmt::IndexAssign { target, value, .. } => {
-                out.insert(target.clone());
-                collect_modified_in_expr(value, out);
-            }
-            Stmt::FieldAssign { target, value, .. } => {
-                out.insert(target.clone());
-                collect_modified_in_expr(value, out);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                collect_modified_in_expr(v, out);
-            }
-            Stmt::For { body, .. } => {
-                collect_modified_vars(body, out);
-            }
-            Stmt::While { body, .. } => {
-                collect_modified_vars(body, out);
-            }
-            Stmt::Expr(expr) => collect_modified_in_expr(expr, out),
-            _ => {}
-        }
-    }
-    if let Some(tail) = &block.tail {
-        collect_modified_in_expr(tail, out);
+fn extract_root_var(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Var(name) => Some(name.clone()),
+        ExprKind::Ref { expr: inner, .. }
+        | ExprKind::Index { base: inner, .. }
+        | ExprKind::FieldAccess { base: inner, .. } => extract_root_var(inner),
+        _ => None,
     }
 }
 
-fn collect_modified_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+pub fn collect_modified_vars(checked: &CheckedProgram, block: &Block, out: &mut BTreeSet<String>) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { value, .. } => {
+                collect_modified_in_expr(checked, value, out);
+            }
+            Stmt::Assign { name, value, .. } => {
+                out.insert(name.clone());
+                collect_modified_in_expr(checked, value, out);
+            }
+            Stmt::IndexAssign { target, index, value, .. } => {
+                out.insert(target.clone());
+                collect_modified_in_expr(checked, index, out);
+                collect_modified_in_expr(checked, value, out);
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                out.insert(target.clone());
+                collect_modified_in_expr(checked, value, out);
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                collect_modified_in_expr(checked, v, out);
+            }
+            Stmt::Return { value: None, .. } => {}
+            Stmt::For { var, start, end, invariants, body, .. } => {
+                out.insert(var.clone());
+                collect_modified_in_expr(checked, start, out);
+                collect_modified_in_expr(checked, end, out);
+                for inv in invariants {
+                    collect_modified_in_expr(checked, inv, out);
+                }
+                collect_modified_vars(checked, body, out);
+            }
+            Stmt::While { cond, invariants, decreases, body, .. } => {
+                collect_modified_in_expr(checked, cond, out);
+                for inv in invariants {
+                    collect_modified_in_expr(checked, inv, out);
+                }
+                if let Some(d) = decreases {
+                    collect_modified_in_expr(checked, d, out);
+                }
+                collect_modified_vars(checked, body, out);
+            }
+            Stmt::Print { expr, .. }
+            | Stmt::Assert { expr, .. }
+            | Stmt::Assume { expr, .. }
+            | Stmt::Expr(expr) => {
+                collect_modified_in_expr(checked, expr, out);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+    if let Some(tail) = &block.tail {
+        collect_modified_in_expr(checked, tail, out);
+    }
+}
+
+fn collect_modified_in_expr(checked: &CheckedProgram, expr: &Expr, out: &mut BTreeSet<String>) {
     match &expr.kind {
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StrLit(_)
+        | ExprKind::ByteStr(_)
+        | ExprKind::Var(_)
+        | ExprKind::Result => {}
+        ExprKind::Unary(_, inner)
+        | ExprKind::Len(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::FieldAccess { base: inner, .. } => {
+            collect_modified_in_expr(checked, inner, out);
+        }
+        ExprKind::Ref { mutable, expr: inner } => {
+            if *mutable {
+                if let Some(name) = extract_root_var(inner) {
+                    out.insert(name);
+                }
+            }
+            collect_modified_in_expr(checked, inner, out);
+        }
+        ExprKind::Binary(_, lhs, rhs) => {
+            collect_modified_in_expr(checked, lhs, out);
+            collect_modified_in_expr(checked, rhs, out);
+        }
+        ExprKind::Index { base, index } => {
+            collect_modified_in_expr(checked, base, out);
+            collect_modified_in_expr(checked, index, out);
+        }
         ExprKind::If {
+            cond,
             then_branch,
             else_branch,
-            ..
         } => {
-            collect_modified_vars(then_branch, out);
+            collect_modified_in_expr(checked, cond, out);
+            collect_modified_vars(checked, then_branch, out);
             if let Some(eb) = else_branch {
-                collect_modified_vars(eb, out);
+                collect_modified_vars(checked, eb, out);
             }
         }
-        ExprKind::Match { arms, .. } => {
+        ExprKind::Match { scrutinee, arms } => {
+            collect_modified_in_expr(checked, scrutinee, out);
             for arm in arms {
-                collect_modified_in_expr(&arm.body, out);
+                collect_modified_in_expr(checked, &arm.body, out);
             }
         }
-        ExprKind::Try(e) | ExprKind::Ref { expr: e, .. } => collect_modified_in_expr(e, out),
-        ExprKind::Call { args, .. } => {
-            for a in args {
-                collect_modified_in_expr(a, out);
+        ExprKind::Call { callee, args } => {
+            let fn_def = checked.fn_map.get(callee);
+            for (i, a) in args.iter().enumerate() {
+                if fn_def
+                    .and_then(|f| f.params.get(i))
+                    .is_some_and(|p| matches!(p.ty, Type::MutSlice(_)))
+                {
+                    if let Some(name) = extract_root_var(a) {
+                        out.insert(name);
+                    }
+                }
+                collect_modified_in_expr(checked, a, out);
             }
         }
         ExprKind::MethodCall { receiver, method, args } => {
             if matches!(method.as_str(), "push" | "pop") {
-                if let ExprKind::Var(name) = &receiver.kind {
-                    out.insert(name.clone());
+                if let Some(name) = extract_root_var(receiver) {
+                    out.insert(name);
                 }
             }
-            collect_modified_in_expr(receiver, out);
+            collect_modified_in_expr(checked, receiver, out);
             for a in args {
-                collect_modified_in_expr(a, out);
+                collect_modified_in_expr(checked, a, out);
             }
         }
-        _ => {}
+        ExprKind::ArrayLit(elems) => {
+            for e in elems {
+                collect_modified_in_expr(checked, e, out);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, e) in fields {
+                collect_modified_in_expr(checked, e, out);
+            }
+        }
+        ExprKind::EnumLit { payload, .. } => {
+            if let Some(p) = payload {
+                collect_modified_in_expr(checked, p, out);
+            }
+        }
+        ExprKind::Forall { lo, hi, body, .. } => {
+            collect_modified_in_expr(checked, lo, out);
+            collect_modified_in_expr(checked, hi, out);
+            collect_modified_in_expr(checked, body, out);
+        }
     }
 }

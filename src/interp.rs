@@ -154,6 +154,24 @@ impl<'a> Interp<'a> {
     }
 
     fn eval_block(&mut self, block: &Block, env: &mut HashMap<String, Value>) -> Result<Flow, String> {
+        let mut shadows: HashMap<String, Option<Value>> = HashMap::new();
+        let res = self.eval_block_inner(block, env, &mut shadows);
+        for (name, old) in shadows {
+            if let Some(v) = old {
+                env.insert(name, v);
+            } else {
+                env.remove(&name);
+            }
+        }
+        res
+    }
+
+    fn eval_block_inner(
+        &mut self,
+        block: &Block,
+        env: &mut HashMap<String, Value>,
+        shadows: &mut HashMap<String, Option<Value>>,
+    ) -> Result<Flow, String> {
         for stmt in &block.stmts {
             self.tick()?;
             match stmt {
@@ -162,6 +180,9 @@ impl<'a> Interp<'a> {
                     if let Some(rv) = self.pending_return.take() {
                         return Ok(Flow::Return(rv));
                     }
+                    shadows
+                        .entry(name.clone())
+                        .or_insert_with(|| env.get(name).cloned());
                     env.insert(name.clone(), v);
                 }
                 Stmt::Assign { name, value, .. } => {

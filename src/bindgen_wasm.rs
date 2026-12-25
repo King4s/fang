@@ -28,6 +28,18 @@ pub(crate) fn js_ts_type(checked: &CheckedProgram, ty: &Type) -> String {
     }
 }
 
+fn js_wrap_return(ret_ty: &Type, expr: &str) -> String {
+    match ret_ty {
+        Type::Bool => format!("Boolean({})", expr),
+        Type::U8 => format!("({} & 0xff)", expr),
+        Type::U16 => format!("({} & 0xffff)", expr),
+        Type::I16 => format!("(({} << 16) >> 16)", expr),
+        Type::U32 | Type::Usize => format!("({} >>> 0)", expr),
+        Type::U64 => format!("BigInt.asUintN(64, {})", expr),
+        _ => expr.to_string(),
+    }
+}
+
 fn dataview_read(ty: &Type, off: u32) -> String {
     match ty {
         Type::I64 => format!("dv.getBigInt64({}, true)", off),
@@ -117,12 +129,11 @@ fn emit_js_wrapper_method(checked: &CheckedProgram, f: &Function) -> String {
             sz,
             fields.join(", ")
         )
-    } else if f.ret_type == Type::Bool {
-        format!("{} const __r = Boolean({});{} return __r;", pre.join(" "), call, reset)
     } else if f.ret_type == Type::Unit {
         format!("{} {};{}", pre.join(" "), call, reset)
     } else {
-        format!("{} const __r = {};{} return __r;", pre.join(" "), call, reset)
+        let wrapped = js_wrap_return(&f.ret_type, &call);
+        format!("{} const __r = {};{} return __r;", pre.join(" "), wrapped, reset)
     };
     format!("    {}({}) {{ {} }},\n", f.name, pnames.join(", "), body.trim())
 }
@@ -187,13 +198,22 @@ pub(crate) fn emit_js_wasm_bindings(
             mjs.push_str(&emit_js_wrapper_method(checked, f));
         } else {
             let pnames: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-            let call_expr = format!("instance.exports.{}({})", f.name, pnames.join(", "));
-            let body = if f.ret_type == Type::Bool {
-                format!("return Boolean({});", call_expr)
-            } else if f.ret_type == Type::Unit {
+            let call_args: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| {
+                    if matches!(p.ty, Type::I64 | Type::U64) {
+                        format!("BigInt({})", p.name)
+                    } else {
+                        p.name.clone()
+                    }
+                })
+                .collect();
+            let call_expr = format!("instance.exports.{}({})", f.name, call_args.join(", "));
+            let body = if f.ret_type == Type::Unit {
                 format!("{};", call_expr)
             } else {
-                format!("return {};", call_expr)
+                format!("return {};", js_wrap_return(&f.ret_type, &call_expr))
             };
             mjs.push_str(&format!("    {}({}) {{ {} }},\n", f.name, pnames.join(", "), body));
         }

@@ -99,17 +99,11 @@ impl<'a> VcGen<'a> {
             }
 
             let ret = self.fresh_sym(&format!("ret_{}", callee), ret_ty);
-            self.result_val = Some(ret.clone());
-            let mut post_facts = Vec::new();
-            for ens in &f.ensures {
-                post_facts.push(self.eval_formula(ens, false));
-            }
 
+            // Restore caller env first, then havoc any `&mut [T]` arguments BEFORE evaluating
+            // `ensures` so postconditions describe the post-call array state rather than the old one.
             self.env = saved_env;
-            self.result_val = saved_res;
-            self.path_conds.extend(post_facts);
-
-            // Havoc any &mut slice variable passed in, preserving its length
+            let mut post_mut_vals: Vec<(String, SymVal)> = Vec::new();
             for (p, a) in f.params.iter().zip(args.iter()) {
                 if matches!(p.ty, Type::MutSlice(_)) {
                     let target = match &a.kind {
@@ -119,10 +113,30 @@ impl<'a> VcGen<'a> {
                     if let ExprKind::Var(name) = target {
                         if let Some(ty) = self.var_types.get(name).cloned() {
                             self.havoc_preserving_seq_len("mut", name, &ty);
+                            if let Some(new_val) = self.env.get(name).cloned() {
+                                post_mut_vals.push((p.name.clone(), new_val));
+                            }
                         }
                     }
                 }
             }
+
+            let post_caller_env = self.env.clone();
+            for (p, v) in f.params.iter().zip(arg_vals.iter()) {
+                self.env.insert(p.name.clone(), v.clone());
+            }
+            for (pname, new_val) in post_mut_vals {
+                self.env.insert(pname, new_val);
+            }
+            self.result_val = Some(ret.clone());
+            let mut post_facts = Vec::new();
+            for ens in &f.ensures {
+                post_facts.push(self.eval_formula(ens, false));
+            }
+
+            self.env = post_caller_env;
+            self.result_val = saved_res;
+            self.path_conds.extend(post_facts);
             return ret;
         }
 
@@ -396,24 +410,39 @@ impl<'a> VcGen<'a> {
             )),
             BinOp::And => {
                 let lf = self.eval_formula(lhs, check_runtime);
-                if check_runtime {
+                let rf = if check_runtime {
+                    let saved_len = self.path_conds.len();
                     self.path_conds.push(lf.clone());
-                }
-                let rf = self.eval_formula(rhs, check_runtime);
-                if check_runtime {
-                    self.path_conds.pop();
-                }
+                    let r = self.eval_formula(rhs, check_runtime);
+                    let extra: Vec<Formula> = self.path_conds.drain(saved_len + 1..).collect();
+                    let _ = self.path_conds.pop();
+                    if !extra.is_empty() {
+                        self.path_conds
+                            .push(Formula::implies(lf.clone(), Formula::and_all(extra)));
+                    }
+                    r
+                } else {
+                    self.eval_formula(rhs, false)
+                };
                 SymVal::Bool(Formula::And(vec![lf, rf]))
             }
             BinOp::Or => {
                 let lf = self.eval_formula(lhs, check_runtime);
-                if check_runtime {
-                    self.path_conds.push(Formula::not(lf.clone()));
-                }
-                let rf = self.eval_formula(rhs, check_runtime);
-                if check_runtime {
-                    self.path_conds.pop();
-                }
+                let rf = if check_runtime {
+                    let saved_len = self.path_conds.len();
+                    let cond = Formula::not(lf.clone());
+                    self.path_conds.push(cond.clone());
+                    let r = self.eval_formula(rhs, check_runtime);
+                    let extra: Vec<Formula> = self.path_conds.drain(saved_len + 1..).collect();
+                    let _ = self.path_conds.pop();
+                    if !extra.is_empty() {
+                        self.path_conds
+                            .push(Formula::implies(cond, Formula::and_all(extra)));
+                    }
+                    r
+                } else {
+                    self.eval_formula(rhs, false)
+                };
                 SymVal::Bool(Formula::Or(vec![lf, rf]))
             }
             BinOp::Implies => {

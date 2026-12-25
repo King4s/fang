@@ -206,7 +206,6 @@ impl LiftCtx {
             Term::Mul(a, b) => Term::mul(self.lift_term(a), self.lift_term(b)),
             Term::Neg(a) => Term::neg(self.lift_term(a)),
             Term::Len(a) => match a.as_ref() {
-                Term::Store(base, _, _) => self.lift_term(&Term::Len(base.clone())),
                 Term::Ite(c, th, el) => {
                     let lifted_ite = Term::Ite(
                         c.clone(),

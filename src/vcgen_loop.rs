@@ -41,7 +41,7 @@ impl<'a> VcGen<'a> {
         self.path_conds = saved_pcs_init;
 
         let mut modified = BTreeSet::new();
-        collect_modified_vars(body, &mut modified);
+        collect_modified_vars(self.checked, body, &mut modified);
         let modified: Vec<String> = modified
             .into_iter()
             .filter(|v| v != var && self.env.contains_key(v))
@@ -99,7 +99,10 @@ impl<'a> VcGen<'a> {
             }
         }
         let has_break = block_has_break(body);
-        if !has_break {
+        if has_break {
+            let brk_sym = self.fresh_sym(&format!("break_{}", var), &iter_ty);
+            self.env.insert(var.to_string(), brk_sym);
+        } else {
             self.env.insert(var.to_string(), SymVal::Int(e.clone()));
         }
         let mut post_invs = Vec::new();
@@ -107,14 +110,10 @@ impl<'a> VcGen<'a> {
             post_invs.push(self.eval_formula(inv, false));
         }
         if !post_invs.is_empty() {
-            if has_break {
-                self.path_conds.push(Formula::and_all(post_invs));
-            } else {
-                self.path_conds.push(Formula::implies(
-                    Formula::Le(s, e),
-                    Formula::and_all(post_invs),
-                ));
-            }
+            self.path_conds.push(Formula::implies(
+                Formula::Le(s, e),
+                Formula::and_all(post_invs),
+            ));
         }
         if let Some(old) = prev_var {
             self.env.insert(var.to_string(), old);
@@ -148,7 +147,7 @@ impl<'a> VcGen<'a> {
         }
 
         let mut modified = BTreeSet::new();
-        collect_modified_vars(body, &mut modified);
+        collect_modified_vars(self.checked, body, &mut modified);
         let modified: Vec<String> = modified
             .into_iter()
             .filter(|v| self.env.contains_key(v))
@@ -236,12 +235,41 @@ fn block_has_break(block: &Block) -> bool {
     for stmt in &block.stmts {
         match stmt {
             Stmt::Break(_) => return true,
-            Stmt::Expr(e) => {
-                if expr_has_break(e) {
+            Stmt::Continue(_) => {}
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } => {
+                if expr_has_break(value) {
                     return true;
                 }
             }
-            _ => {}
+            Stmt::IndexAssign { index, value, .. } => {
+                if expr_has_break(index) || expr_has_break(value) {
+                    return true;
+                }
+            }
+            Stmt::For { start, end, .. } => {
+                // Do not recurse into inner loop body; its `break` only breaks the inner loop.
+                if expr_has_break(start) || expr_has_break(end) {
+                    return true;
+                }
+            }
+            Stmt::While { cond, .. } => {
+                if expr_has_break(cond) {
+                    return true;
+                }
+            }
+            Stmt::Return { value, .. } => {
+                if value.as_ref().is_some_and(expr_has_break) {
+                    return true;
+                }
+            }
+            Stmt::Print { expr, .. }
+            | Stmt::Assert { expr, .. }
+            | Stmt::Assume { expr, .. }
+            | Stmt::Expr(expr) => {
+                if expr_has_break(expr) {
+                    return true;
+                }
+            }
         }
     }
     block.tail.as_ref().is_some_and(|t| expr_has_break(t))
@@ -249,12 +277,42 @@ fn block_has_break(block: &Block) -> bool {
 
 fn expr_has_break(expr: &Expr) -> bool {
     match &expr.kind {
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StrLit(_)
+        | ExprKind::ByteStr(_)
+        | ExprKind::Var(_)
+        | ExprKind::Result => false,
+        ExprKind::Unary(_, inner)
+        | ExprKind::Ref { expr: inner, .. }
+        | ExprKind::Len(inner)
+        | ExprKind::Try(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::FieldAccess { base: inner, .. } => expr_has_break(inner),
+        ExprKind::Binary(_, lhs, rhs) => expr_has_break(lhs) || expr_has_break(rhs),
+        ExprKind::Index { base, index } => expr_has_break(base) || expr_has_break(index),
         ExprKind::If {
+            cond,
             then_branch,
             else_branch,
-            ..
-        } => block_has_break(then_branch) || else_branch.as_ref().is_some_and(block_has_break),
-        ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_has_break(&a.body)),
-        _ => false,
+        } => {
+            expr_has_break(cond)
+                || block_has_break(then_branch)
+                || else_branch.as_ref().is_some_and(block_has_break)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_has_break(scrutinee) || arms.iter().any(|a| expr_has_break(&a.body))
+        }
+        ExprKind::Call { args, .. } => args.iter().any(expr_has_break),
+        ExprKind::MethodCall { receiver, args, .. } => {
+            expr_has_break(receiver) || args.iter().any(expr_has_break)
+        }
+        ExprKind::ArrayLit(elems) => elems.iter().any(expr_has_break),
+        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_has_break(e)),
+        ExprKind::EnumLit { payload, .. } => payload.as_ref().is_some_and(|p| expr_has_break(p)),
+        ExprKind::Forall { lo, hi, body, .. } => {
+            expr_has_break(lo) || expr_has_break(hi) || expr_has_break(body)
+        }
     }
 }

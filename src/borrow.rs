@@ -6,24 +6,13 @@ use crate::ast::{Block, CheckedProgram, Diagnostic, Expr, ExprKind, Function, St
 /// - Tracks move-only values (`Vec<T>`, `String`) and rejects use-after-move (`E0260`).
 /// - Rejects mutable aliasing when passing the same variable twice as `&mut [T]` (`E0261`).
 pub fn check_borrows(checked: &CheckedProgram) -> Vec<Diagnostic> {
-    let needs_check = checked
-        .program
-        .functions
-        .iter()
-        .any(|f| f.params.iter().any(|p| p.ty.is_owned_move() || matches!(p.ty, Type::MutSlice(_))))
-        || checked
-            .expr_types
-            .values()
-            .any(|t| t.is_owned_move() || matches!(t, Type::MutSlice(_)));
-    if !needs_check {
-        return Vec::new();
-    }
-
     let mut checker = BorrowChecker {
         checked,
         errors: Vec::new(),
         var_types: HashMap::new(),
         moved: HashSet::new(),
+        scopes: Vec::new(),
+        terminated: false,
     };
     for f in &checked.program.functions {
         checker.check_fn(f);
@@ -36,12 +25,16 @@ struct BorrowChecker<'a> {
     errors: Vec<Diagnostic>,
     var_types: HashMap<String, Type>,
     moved: HashSet<String>,
+    scopes: Vec<HashMap<String, (Option<Type>, bool)>>,
+    terminated: bool,
 }
 
 impl<'a> BorrowChecker<'a> {
     fn check_fn(&mut self, f: &Function) {
         self.var_types.clear();
         self.moved.clear();
+        self.scopes.clear();
+        self.terminated = false;
         for p in &f.params {
             self.var_types.insert(p.name.clone(), p.ty.clone());
         }
@@ -49,25 +42,64 @@ impl<'a> BorrowChecker<'a> {
     }
 
     fn check_block(&mut self, block: &Block) {
+        self.scopes.push(HashMap::new());
         for stmt in &block.stmts {
+            if self.terminated {
+                break;
+            }
             self.check_stmt(stmt);
         }
-        if let Some(tail) = &block.tail {
-            self.check_expr(tail, false);
+        if !self.terminated {
+            if let Some(tail) = &block.tail {
+                self.check_expr(tail, false);
+            }
+        }
+        if let Some(frame) = self.scopes.pop() {
+            for (name, (old_ty, was_moved)) in frame {
+                if let Some(t) = old_ty {
+                    self.var_types.insert(name.clone(), t);
+                } else {
+                    self.var_types.remove(&name);
+                }
+                if was_moved {
+                    self.moved.insert(name);
+                } else {
+                    self.moved.remove(&name);
+                }
+            }
         }
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { name, value, .. } => {
+            Stmt::Let { name, value, span, .. } => {
+                if matches!(value.kind, ExprKind::Ref { mutable: true, .. }) {
+                    self.errors.push(Diagnostic::error(
+                        "E0262",
+                        "storing a mutable reference '&mut' in a local variable is not supported; pass '&mut' directly to function calls",
+                        *span,
+                    ));
+                }
                 // Binding a move-only variable moves the RHS variable if it's a Var.
                 let is_move = self.checked.expr_type(value).is_owned_move();
                 self.check_expr(value, is_move);
+                if let Some(frame) = self.scopes.last_mut() {
+                    frame
+                        .entry(name.clone())
+                        .or_insert_with(|| (self.var_types.get(name).cloned(), self.moved.contains(name)));
+                }
                 self.var_types
                     .insert(name.clone(), self.checked.expr_type(value).clone());
                 self.moved.remove(name);
             }
-            Stmt::Assign { name, value, .. } => {
+            Stmt::Assign { name, value, span } => {
+                if matches!(value.kind, ExprKind::Ref { mutable: true, .. }) {
+                    self.errors.push(Diagnostic::error(
+                        "E0262",
+                        "storing a mutable reference '&mut' in a local variable is not supported; pass '&mut' directly to function calls",
+                        *span,
+                    ));
+                }
                 let is_move = self.checked.expr_type(value).is_owned_move();
                 self.check_expr(value, is_move);
                 self.moved.remove(name);
@@ -96,28 +128,38 @@ impl<'a> BorrowChecker<'a> {
             Stmt::For { start, end, body, .. } => {
                 self.check_expr(start, false);
                 self.check_expr(end, false);
-                let saved = self.moved.clone();
+                let before = self.moved.clone();
+                let saved_term = self.terminated;
                 self.check_block(body);
-                self.moved = saved;
+                if !self.terminated && self.moved != before {
+                    // Second pass detects use-after-move across loop iterations.
+                    self.check_block(body);
+                }
+                self.terminated = saved_term;
             }
             Stmt::While { cond, body, .. } => {
                 self.check_expr(cond, false);
-                let saved = self.moved.clone();
+                let before = self.moved.clone();
+                let saved_term = self.terminated;
                 self.check_block(body);
-                self.moved = saved;
+                if !self.terminated && self.moved != before {
+                    // Second pass detects use-after-move across loop iterations.
+                    self.check_block(body);
+                }
+                self.terminated = saved_term;
             }
             Stmt::Return { value: Some(v), .. } => {
                 let is_move = self.checked.expr_type(v).is_owned_move();
                 self.check_expr(v, is_move);
+                self.terminated = true;
             }
             Stmt::Print { expr, .. } | Stmt::Expr(expr) => {
                 self.check_expr(expr, false);
             }
-            Stmt::Assert { .. }
-            | Stmt::Assume { .. }
-            | Stmt::Break(_)
-            | Stmt::Continue(_)
-            | Stmt::Return { value: None, .. } => {}
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return { value: None, .. } => {
+                self.terminated = true;
+            }
+            Stmt::Assert { .. } | Stmt::Assume { .. } => {}
         }
     }
 
@@ -192,28 +234,67 @@ impl<'a> BorrowChecker<'a> {
             ExprKind::If { cond, then_branch, else_branch } => {
                 self.check_expr(cond, false);
                 let base = self.moved.clone();
+                let base_term = self.terminated;
+
+                self.terminated = base_term;
                 self.check_block(then_branch);
-                let after_then = self.moved.clone();
+                let then_moved = self.moved.clone();
+                let then_term = self.terminated;
+
                 self.moved = base.clone();
+                self.terminated = base_term;
                 if let Some(eb) = else_branch {
                     self.check_block(eb);
                 }
-                for k in after_then {
-                    self.moved.insert(k);
+                let else_moved = self.moved.clone();
+                let else_term = self.terminated;
+
+                match (then_term, else_term) {
+                    (true, true) => {
+                        self.moved = base;
+                        self.terminated = true;
+                    }
+                    (true, false) => {
+                        self.moved = else_moved;
+                        self.terminated = false;
+                    }
+                    (false, true) => {
+                        self.moved = then_moved;
+                        self.terminated = false;
+                    }
+                    (false, false) => {
+                        self.moved = then_moved;
+                        for k in else_moved {
+                            self.moved.insert(k);
+                        }
+                        self.terminated = false;
+                    }
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.check_expr(scrutinee, false);
                 let base = self.moved.clone();
-                let mut union = base.clone();
+                let base_term = self.terminated;
+                let mut union: HashSet<String> = HashSet::new();
+                let mut any_live = false;
                 for arm in arms {
                     self.moved = base.clone();
+                    self.terminated = base_term;
                     self.check_expr(&arm.body, false);
-                    for k in &self.moved {
-                        union.insert(k.clone());
+                    if !self.terminated {
+                        any_live = true;
+                        for k in &self.moved {
+                            union.insert(k.clone());
+                        }
                     }
                 }
-                self.moved = union;
+                if any_live {
+                    self.moved = union;
+                    self.terminated = false;
+                } else {
+                    self.moved = base;
+                    self.terminated = true;
+                }
             }
             ExprKind::ArrayLit(es) => {
                 for e in es {

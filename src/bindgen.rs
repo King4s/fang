@@ -131,14 +131,7 @@ fn emit_c_bindings(
     }
     hdr.push_str("\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
 
-    let c_opts = CodegenOptions {
-        target: crate::backend::TargetSpec::Native,
-        release: true,
-        verified: true,
-        emit_rs: Some(c_path.clone()),
-        output_path: out_dir.join(stem),
-    };
-    let c_src = CBackend.emit_source(checked, &c_opts);
+    let c_src = CBackend::try_emit_source(checked, true)?;
     fs::write(&h_path, hdr).map_err(|e| e.to_string())?;
     fs::write(&c_path, c_src).map_err(|e| e.to_string())?;
     Ok(vec![h_path, c_path])

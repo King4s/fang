@@ -191,13 +191,27 @@ impl<'a> VcGen<'a> {
                                     Formula::Gt(old_len.clone(), Term::Int(0)),
                                 );
                             }
-                            let elem = Term::Select(Box::new(old), Box::new(Term::sub(old_len.clone(), Term::Int(1))));
+                            let elem = Term::Select(
+                                Box::new(old.clone()),
+                                Box::new(Term::sub(old_len.clone(), Term::Int(1))),
+                            );
                             self.assume_type_bounds(&elem, &ty);
                             let next = Term::Var(self.fresh_name(name));
+                            let new_len = Term::sub(old_len, Term::Int(1));
                             self.seq_facts.push(Formula::Eq(
                                 Term::Len(Box::new(next.clone())),
-                                Term::sub(old_len, Term::Int(1)),
+                                new_len.clone(),
                             ));
+                            let qi = self.fresh_name("pop_i");
+                            self.seq_facts.push(Formula::Forall {
+                                var: qi.clone(),
+                                lo: Term::Int(0),
+                                hi: new_len,
+                                body: Box::new(Formula::Eq(
+                                    Term::Select(Box::new(next.clone()), Box::new(Term::Var(qi.clone()))),
+                                    Term::Select(Box::new(old), Box::new(Term::Var(qi))),
+                                )),
+                            });
                             self.env.insert(name.clone(), SymVal::Int(next));
                             SymVal::Int(elem)
                         } else {
@@ -209,13 +223,56 @@ impl<'a> VcGen<'a> {
             }
             ExprKind::Try(inner) => {
                 let sv = self.eval_term(inner, check_runtime);
-                if let Type::Enum(ename) = self.checked.expr_type(inner) {
+                let inner_ty = self.checked.expr_type(inner).clone();
+                if let Type::Enum(ename) = &inner_ty {
                     if let Some(edef) = self.checked.enum_map.get(ename) {
                         if let Some(ok_idx) = edef
                             .variants
                             .iter()
                             .position(|v| v.name == "Ok" || v.name == "Some")
                         {
+                            // Check postconditions on the early-return error path.
+                            if check_runtime {
+                                if let Some(f) = self.current_fn {
+                                    if !f.ensures.is_empty() {
+                                        let saved_pcs = self.path_conds.clone();
+                                        self.path_conds.push(Formula::Ne(
+                                            Term::Tag(Box::new(sv.clone())),
+                                            Term::Int(ok_idx as i128),
+                                        ));
+                                        let err_ret = if inner_ty == f.ret_type {
+                                            sv.clone()
+                                        } else {
+                                            let r = Term::Var(self.fresh_name("try_err"));
+                                            if let Type::Enum(ren) = &f.ret_type {
+                                                if let Some(redef) = self.checked.enum_map.get(ren) {
+                                                    if let Some(rok) = redef
+                                                        .variants
+                                                        .iter()
+                                                        .position(|v| v.name == "Ok" || v.name == "Some")
+                                                    {
+                                                        self.path_conds.push(Formula::Ne(
+                                                            Term::Tag(Box::new(r.clone())),
+                                                            Term::Int(rok as i128),
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            self.path_conds.push(Formula::Eq(
+                                                Term::Payload(Box::new(r.clone())),
+                                                Term::Payload(Box::new(sv.clone())),
+                                            ));
+                                            r
+                                        };
+                                        self.check_postconditions(
+                                            f,
+                                            &SymVal::Int(err_ret),
+                                            expr.span,
+                                        );
+                                        self.path_conds = saved_pcs;
+                                    }
+                                }
+                            }
                             self.path_conds.push(Formula::Eq(
                                 Term::Tag(Box::new(sv.clone())),
                                 Term::Int(ok_idx as i128),

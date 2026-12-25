@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::smtlib::sanitize_sym;
+use crate::smtlib::{sanitize_sym, vc_uses_int_div_mod, TDIV_TREM_DEFS};
 use crate::vcgen::{Formula, Term, VerificationCondition};
 
 #[derive(Default)]
@@ -73,6 +73,9 @@ pub(crate) fn try_vc_to_smtlib2_fp(vc: &VerificationCondition) -> Option<String>
     }
     for name in &sorts.to_int_fns {
         out.push_str(&format!("(declare-fun {} (Float64) Int)\n", sanitize_sym(name)));
+    }
+    if vc_uses_int_div_mod(vc) {
+        out.push_str(TDIV_TREM_DEFS);
     }
     for p in &vc.premises {
         out.push_str(&format!("(assert {})\n", fmt_fp_formula(p, &sorts)));
@@ -398,8 +401,8 @@ fn fmt_fp_term(t: &Term, sorts: &FpSorts) -> String {
         Term::Add(a, b) => format!("(+ {} {})", fmt_fp_term(a, sorts), fmt_fp_term(b, sorts)),
         Term::Sub(a, b) => format!("(- {} {})", fmt_fp_term(a, sorts), fmt_fp_term(b, sorts)),
         Term::Mul(a, b) => format!("(* {} {})", fmt_fp_term(a, sorts), fmt_fp_term(b, sorts)),
-        Term::Div(a, b) => format!("(div {} {})", fmt_fp_term(a, sorts), fmt_fp_term(b, sorts)),
-        Term::Mod(a, b) => format!("(mod {} {})", fmt_fp_term(a, sorts), fmt_fp_term(b, sorts)),
+        Term::Div(a, b) => format!("(__fang_tdiv {} {})", fmt_fp_term(a, sorts), fmt_fp_term(b, sorts)),
+        Term::Mod(a, b) => format!("(__fang_trem {} {})", fmt_fp_term(a, sorts), fmt_fp_term(b, sorts)),
         Term::Neg(a) => format!("(- {})", fmt_fp_term(a, sorts)),
         Term::Ite(c, th, el) => format!(
             "(ite {} {} {})",
