@@ -254,7 +254,10 @@ impl<'a> CEmitter<'a> {
             else if let Some(e) = e_map.get(name) { self.emit_enum(e); }
         }
         for name in &order {
-            self.line(&format!("static inline bool __fang_eq_{n}({n} a, {n} b) {{", n = name));
+            self.line(&format!(
+                "#if defined(__GNUC__) || defined(__clang__)\n__attribute__((unused))\n#endif\nstatic inline bool __fang_eq_{n}({n} a, {n} b) {{",
+                n = name
+            ));
             self.indent += 1;
             self.line("(void)a; (void)b;");
             if let Some(s) = s_map.get(name) {
