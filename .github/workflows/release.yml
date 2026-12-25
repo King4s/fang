@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g., 2026.12.21+0950)"
+        description: "Release tag name (e.g., 2026.12.24-2146)"
         required: true
         type: string
 
@@ -18,6 +18,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -32,6 +33,8 @@ jobs:
             target: aarch64-apple-darwin
             bin: fang
             archive: fang-macos-arm64.tar.gz
+            extra_target: x86_64-apple-darwin
+            extra_archive: fang-macos-x64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,23 +45,71 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          Compress-Archive -Path target/release/fang.exe,README.md,LICENSE,skills/fang/SKILL.md -DestinationPath ${{ matrix.archive }} -Force
-          $hash = (Get-FileHash -Algorithm SHA256 ${{ matrix.archive }}).Hash.ToLower()
-          "$hash  ${{ matrix.archive }}" | Set-Content -Encoding ascii "${{ matrix.archive }}.sha256"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path target/release/fang.exe,README.md,LICENSE,skills/fang/SKILL.md -DestinationPath "dist/${{ matrix.archive }}" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/${{ matrix.archive }}").Hash.ToLower()
+          "$hash  ${{ matrix.archive }}`n" | Set-Content -NoNewline -Encoding ascii "dist/${{ matrix.archive }}.sha256"
       - name: Package Unix archive and SHA-256 checksum
         if: matrix.os != 'windows-latest'
         run: |
-          tar -czf ${{ matrix.archive }} -C target/release fang -C ../../ README.md LICENSE skills/fang/SKILL.md
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum ${{ matrix.archive }} > ${{ matrix.archive }}.sha256
-          else
-            shasum -a 256 ${{ matrix.archive }} > ${{ matrix.archive }}.sha256
-          fi
-      - name: Upload release assets
+          set -euo pipefail
+          ROOT="$PWD"
+          mkdir -p "$ROOT/dist"
+          tar -czf "$ROOT/dist/${{ matrix.archive }}" -C "$ROOT/target/release" fang -C "$ROOT" README.md LICENSE skills/fang/SKILL.md
+          (
+            cd "$ROOT/dist"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
+            else
+              shasum -a 256 "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
+            fi
+          )
+      - name: Build and package Intel macOS binary
+        if: matrix.extra_target != ''
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          rustup target add "${{ matrix.extra_target }}"
+          cargo build --release --locked --target "${{ matrix.extra_target }}"
+          file "$ROOT/target/${{ matrix.extra_target }}/release/fang"
+          tar -czf "$ROOT/dist/${{ matrix.extra_archive }}" -C "$ROOT/target/${{ matrix.extra_target }}/release" fang -C "$ROOT" README.md LICENSE skills/fang/SKILL.md
+          (
+            cd "$ROOT/dist"
+            shasum -a 256 "${{ matrix.extra_archive }}" > "${{ matrix.extra_archive }}.sha256"
+          )
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Verify complete release asset set and checksums
+        run: |
+          set -euo pipefail
+          ls -la dist
+          for f in \
+            fang-windows-x64.zip fang-windows-x64.zip.sha256 \
+            fang-linux-x64.tar.gz fang-linux-x64.tar.gz.sha256 \
+            fang-macos-arm64.tar.gz fang-macos-arm64.tar.gz.sha256 \
+            fang-macos-x64.tar.gz fang-macos-x64.tar.gz.sha256; do
+            test -s "dist/$f" || { echo "Missing or empty asset: $f"; exit 1; }
+          done
+          (cd dist && sha256sum -c *.sha256)
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
-          files: |
-            ${{ matrix.archive }}
-            ${{ matrix.archive }}.sha256
+          files: dist/*

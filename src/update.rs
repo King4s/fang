@@ -125,6 +125,8 @@ pub fn platform_archive_name() -> Option<&'static str> {
         Some("fang-linux-x64.tar.gz")
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("fang-macos-arm64.tar.gz")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("fang-macos-x64.tar.gz")
     } else {
         None
     }
