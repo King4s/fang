@@ -189,3 +189,72 @@ fn auto_repair_soundness_fuzz_100_programs() {
 
     assert_eq!(repaired_ok, 100);
 }
+
+/// f64 differential soundness fuzz: ensures proved f64 comparison/arithmetic contracts never
+/// evaluate to false on concrete edge-case values (including 0.5, 0.1/0.2/0.3, 1e20, -0.0, NaN, Inf).
+#[test]
+fn f64_ensures_soundness_fuzz() {
+    use fang::interp::{eval_call, Value};
+
+    let cases: &[(&str, Vec<f64>)] = &[
+        (
+            "pub fn f(x: f64) -> bool ensures { result } { if x > 0.0 { return x >= 1.0; } true }",
+            vec![0.5],
+        ),
+        (
+            "pub fn f(a: f64, b: f64, c: f64) -> bool ensures { result } { (a + b) + c == a + (b + c) }",
+            vec![0.1, 0.2, 0.3],
+        ),
+        (
+            "pub fn f(x: f64) -> bool ensures { result } { x + 1.0 > x }",
+            vec![1e20],
+        ),
+        (
+            "pub fn f(x: f64) -> bool ensures { result } { x == x }",
+            vec![f64::NAN],
+        ),
+        (
+            "pub fn f(r: f64) -> bool ensures { result } { r >= 0.0 || r < 0.0 }",
+            vec![f64::NAN],
+        ),
+        (
+            "pub fn f(a: f64, b: f64) -> bool requires { !(b < a) } ensures { result } { a <= b }",
+            vec![f64::NAN, 0.0],
+        ),
+        (
+            "pub fn f(x: f64) -> bool ensures { result } { -x == 0.0 - x }",
+            vec![f64::NAN],
+        ),
+        (
+            "pub fn f(x: f64) -> bool requires { x != 0.0 } ensures { result } { (x / x) == 1.0 }",
+            vec![f64::INFINITY],
+        ),
+        (
+            "pub fn f(x: f64) -> bool ensures { result } { (-0.0 == x) || (x != 0.0) }",
+            vec![f64::NAN],
+        ),
+        (
+            "pub fn f(x: f64) -> bool ensures { result } { (0.5 < 1.0) && (-0.0 == 0.0) && ((1.0 / 2.0) == 0.5) }",
+            vec![0.0],
+        ),
+    ];
+
+    for (idx, (src, raw_args)) in cases.iter().enumerate() {
+        let checked = check_source(src).unwrap();
+        let rep = verify_program(&checked, SolverMode::Builtin);
+        if rep.is_ok() {
+            let args: Vec<Value> = raw_args.iter().copied().map(Value::Float).collect();
+            let got = eval_call(&checked, "f", args).unwrap_or_else(|e| {
+                panic!("SOUNDNESS BUG: proved f64 case {} crashed at runtime: {}", idx, e)
+            });
+            assert_eq!(
+                got,
+                Value::Bool(true),
+                "SOUNDNESS BUG: proved f64 case {} returned {:?} for {:?}",
+                idx,
+                got,
+                raw_args
+            );
+        }
+    }
+}

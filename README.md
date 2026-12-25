@@ -46,14 +46,16 @@ Measured by `fang eval` against the locked suite in [`benchmarks/history.jsonl`]
 | Auto-repair suite | 15 / 15 | **15 / 15** | Locked |
 | Real-world suite | 4 / 4 | **4 / 4** | Locked |
 | Executable witnesses | 5 / 5 | **5 / 5** | Locked |
-| Differential soundness fuzzers | 0 bugs | **0 bugs across 2,700 programs** | 200 locked + 500 + 2,000 |
+| Differential soundness fuzzers | 0 bugs (after `f64` fix) | **0 bugs across 2,700+ programs** | 200 locked + 500 + 2,000 + `f64` regression suite |
 | Embedded stdlib modules | 10 | **13** | +3 |
 | MCP stdio tools | 12 | **13** | +1 |
 | Cross-language `bindgen` targets | 7 | **7** | C, TS, JS/WASM, Python, Go, Rust, JSON |
 
 ## Verified Real-World Systems Gauntlet
 
-Every stage below is written in `#[total]` Fang, formally verified with `verify_program`, and executed against real inputs in `tests/` (**114 tests passing, 0 warnings, 0 soundness bugs**):
+Every stage below is written in `#[total]` Fang, formally verified with `verify_program`, and executed against real inputs in `tests/`:
+
+> **Soundness notice (`2026.12.25+2035`):** Earlier versions modeled `f64` as integers during verification, allowing false proofs involving fractional values, rounding, `NaN`, and `Inf` (integer/slice/byte-only code was unaffected). Thanks to Tomasz Brodzikowski for reporting and diagnosing this. `f64` now uses a conservative IEEE-754 uninterpreted model (guards like `b != 0.0`, `x >= 0.0`, and cast bounds prove cleanly; rounding-sensitive properties are rejected rather than falsely proved). Regenerate any proof certificates for modules that use `f64`. For exact arithmetic proofs, use `std/fixed.fg`.
 
 | Stage | Test File | What It Verifies |
 |---:|---|---|
@@ -117,7 +119,7 @@ Real hardware proof on a fanless 2012 **MitraStar STG-212** (Oxford OX820 dual-c
 
 ## Installation & Quick Start
 
-Prebuilt binaries for Windows x64, Linux x64, and macOS arm64 are published on [GitHub Releases](https://github.com/King4s/fang/releases).
+Prebuilt binaries for Windows x64, Linux x64, macOS arm64, and macOS x64 are published on [GitHub Releases](https://github.com/King4s/fang/releases).
 
 To build from source (requires Rust 1.75+):
 

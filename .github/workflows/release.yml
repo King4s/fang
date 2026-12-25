@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g., 2026.12.24-2146)"
+        description: "Release tag name (e.g., 2026.12.25-2035)"
         required: true
         type: string
 
@@ -29,12 +29,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bin: fang
             archive: fang-linux-x64.tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
             bin: fang
-            archive: fang-macos-arm64.tar.gz
-            extra_target: x86_64-apple-darwin
-            extra_archive: fang-macos-x64.tar.gz
+            archive: fang-macos-x64.tar.gz
+            extra_target: aarch64-apple-darwin
+            extra_archive: fang-macos-arm64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +64,7 @@ jobs:
               shasum -a 256 "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
             fi
           )
-      - name: Build and package Intel macOS binary
+      - name: Build and package Apple Silicon macOS binary
         if: matrix.extra_target != ''
         run: |
           set -euo pipefail

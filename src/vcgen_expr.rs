@@ -15,18 +15,7 @@ impl<'a> VcGen<'a> {
         let ty = self.checked.expr_type(expr).clone();
         match &expr.kind {
             ExprKind::IntLit(n) => SymVal::Int(Term::Int(*n)),
-            ExprKind::FloatLit(s) => {
-                // Model exact zero float as 0 so `b != 0.0` / `x >= 0.0` proofs work soundly.
-                if let Ok(v) = s.parse::<f64>() {
-                    if v == 0.0 {
-                        return SymVal::Int(Term::Int(0));
-                    }
-                    if v.fract() == 0.0 && v.abs() < 1e15 {
-                        return SymVal::Int(Term::Int(v as i128));
-                    }
-                }
-                SymVal::Int(Term::Var(self.fresh_name("flt")))
-            }
+            ExprKind::FloatLit(s) => SymVal::Int(self.f64_lit(s)),
             ExprKind::BoolLit(b) => SymVal::Bool(Formula::Bool(*b)),
             ExprKind::StrLit(_) => SymVal::Int(Term::Var(self.fresh_name("str"))),
             ExprKind::ByteStr(bytes) => {
@@ -60,6 +49,9 @@ impl<'a> VcGen<'a> {
             ExprKind::Unary(op, inner) => match op {
                 UnOp::Not => SymVal::Bool(Formula::not(self.eval_formula(inner, check_runtime))),
                 UnOp::Neg => {
+                    if ty == Type::F64 {
+                        return self.f64_neg(inner, check_runtime);
+                    }
                     let t = self.eval_term(inner, check_runtime);
                     let res = Term::neg(t);
                     if check_runtime {
@@ -449,6 +441,10 @@ impl<'a> VcGen<'a> {
                 }
             }
             ExprKind::Cast { expr: inner, ty: target } => {
+                let src_ty = self.checked.expr_type(inner).clone();
+                if src_ty == Type::F64 || *target == Type::F64 {
+                    return self.eval_float_cast(inner, &src_ty, target, expr.span, check_runtime);
+                }
                 let t = self.eval_term(inner, check_runtime);
                 if check_runtime {
                     if let Some((min, max)) = target.int_bounds() {

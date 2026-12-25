@@ -23,11 +23,12 @@ impl<'a> VcGen<'a> {
                 if let Some(arg) = args.first() {
                     let t = self.eval_term(arg, check_runtime);
                     if check_runtime {
+                        let goal = self.f64_cmp(BinOp::Ge, t, Self::f64_zero());
                         self.emit(
                             VcKind::Assertion,
                             "sqrt_f64 argument is non-negative (x >= 0.0)",
                             span,
-                            Formula::Ge(t, Term::Int(0)),
+                            goal,
                         );
                     }
                 }
@@ -137,6 +138,28 @@ impl<'a> VcGen<'a> {
         span: Span,
         check_runtime: bool,
     ) -> SymVal {
+        let lhs_ty = self.checked.expr_type(lhs).clone();
+        if lhs_ty == Type::F64
+            && matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Mod
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+            )
+        {
+            return self.eval_float_binary(op, lhs, rhs, span, check_runtime);
+        }
+        if matches!(op, BinOp::Eq | BinOp::Ne) && self.type_contains_float(&lhs_ty) {
+            return self.f64_compound_eq_ne(op, lhs, rhs, check_runtime);
+        }
         match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
                 let lt = self.eval_term(lhs, check_runtime);

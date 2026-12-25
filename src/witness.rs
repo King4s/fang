@@ -66,8 +66,26 @@ pub fn generate_witnesses(
         }
 
         let (confirmed_runtime_bug, runtime_error) = if can_build {
-            match eval_call(&checked, &func.name, args) {
-                Ok(_) => (false, None),
+            match eval_call(&checked, &func.name, args.clone()) {
+                Ok(_) => {
+                    if let Some((probed_args, msg)) = probe_f64_witness(&checked, &func.name, &func.params, &args) {
+                        inputs.clear();
+                        arg_lits.clear();
+                        for (p, v) in func.params.iter().zip(probed_args.iter()) {
+                            let disp = format_witness_val(v);
+                            inputs.push((p.name.clone(), disp.clone()));
+                            arg_lits.push(disp);
+                            if let Value::Float(fv) = v {
+                                if !fv.is_finite() {
+                                    can_emit_test = false;
+                                }
+                            }
+                        }
+                        (true, Some(msg))
+                    } else {
+                        (false, None)
+                    }
+                }
                 Err(msg) => (true, Some(msg)),
             }
         } else {
@@ -210,4 +228,96 @@ pub fn witnesses_to_json(entries: &[WitnessEntry]) -> JsonValue {
         ),
         ("witnesses", JsonValue::Array(items)),
     ])
+}
+
+const F64_PROBES: &[f64] = &[
+    -1.0,
+    0.0,
+    0.5,
+    1.0,
+    2.0,
+    -0.5,
+    1e20,
+    0.1,
+    0.2,
+    0.3,
+    f64::NAN,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+];
+
+fn format_witness_val(v: &Value) -> String {
+    match v {
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) => {
+            if f.is_nan() {
+                "NaN".into()
+            } else if f.is_infinite() {
+                if f.is_sign_positive() { "inf".into() } else { "-inf".into() }
+            } else if f.fract() == 0.0 && f.abs() < 1e15 {
+                format!("{:.1}", f)
+            } else {
+                format!("{}", f)
+            }
+        }
+        Value::Bool(b) => b.to_string(),
+        Value::Str(s) => format!("{:?}", s),
+        Value::Array(elems) => {
+            let parts: Vec<String> = elems.iter().map(format_witness_val).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        _ => "?".into(),
+    }
+}
+
+fn probe_f64_witness(
+    checked: &crate::ast::CheckedProgram,
+    fn_name: &str,
+    params: &[crate::ast::Param],
+    base_args: &[Value],
+) -> Option<(Vec<Value>, String)> {
+    let f64_idxs: Vec<usize> = params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.ty == Type::F64)
+        .map(|(i, _)| i)
+        .collect();
+    if f64_idxs.is_empty() {
+        return None;
+    }
+    let mut attempts = 0usize;
+    let max_attempts = 64usize;
+
+    // First vary each f64 parameter independently.
+    for &idx in &f64_idxs {
+        for &pv in F64_PROBES {
+            if attempts >= max_attempts {
+                return None;
+            }
+            let mut trial = base_args.to_vec();
+            trial[idx] = Value::Float(pv);
+            attempts += 1;
+            if let Err(msg) = eval_call(checked, fn_name, trial.clone()) {
+                return Some((trial, msg));
+            }
+        }
+    }
+
+    // If multiple f64 params exist, also try uniform probe vectors.
+    if f64_idxs.len() > 1 {
+        for &pv in F64_PROBES {
+            if attempts >= max_attempts {
+                return None;
+            }
+            let mut trial = base_args.to_vec();
+            for &idx in &f64_idxs {
+                trial[idx] = Value::Float(pv);
+            }
+            attempts += 1;
+            if let Err(msg) = eval_call(checked, fn_name, trial.clone()) {
+                return Some((trial, msg));
+            }
+        }
+    }
+    None
 }

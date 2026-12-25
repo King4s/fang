@@ -1,7 +1,7 @@
 import "std/core.fg";
 import "std/math.fg";
 
-// Verified floating-point division (prevents div-by-zero / Inf / NaN).
+// Verified floating-point division (prevents division by zero).
 #[total]
 pub fn safe_ratio(a: f64, b: f64) -> f64
     requires { b != 0.0 }
@@ -47,7 +47,7 @@ pub fn vec_demo() -> i64 {
 fn test_v1_features() {
     let r = safe_ratio(10.0, 4.0);
     let _sq = safe_sqrt(16.0);
-    assert { r >= 0.0 || r < 0.0 };
+    assert!(r == 2.5);
     let total = vec_demo();
     assert { total == total };
     let _sum = add_three(10, 20, 12);

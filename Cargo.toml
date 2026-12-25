@@ -1,6 +1,6 @@
 [package]
 name = "fang"
-version = "2026.12.24+2146"
+version = "2026.12.25+2035"
 edition = "2021"
 license = "Apache-2.0"
 description = "Fang: A 100% headless, zero-dependency verified systems language for AI agents"

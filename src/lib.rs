@@ -42,6 +42,7 @@ pub mod update;
 pub mod vcgen;
 mod vcgen_call;
 mod vcgen_expr;
+mod vcgen_float;
 pub mod witness;
 
 use std::path::Path;

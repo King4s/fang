@@ -15,6 +15,7 @@ pub fn generate_vcs(checked: &CheckedProgram) -> Vec<VerificationCondition> {
         var_types: HashMap::new(),
         path_conds: Vec::new(),
         seq_facts: Vec::new(),
+        f64_axiom_pairs: BTreeSet::new(),
         result_val: None,
         spec_depth: 0,
         terminated: false,
@@ -46,6 +47,7 @@ pub(crate) struct VcGen<'a> {
     pub(crate) var_types: HashMap<String, Type>,
     pub(crate) path_conds: Vec<Formula>,
     pub(crate) seq_facts: Vec<Formula>,
+    pub(crate) f64_axiom_pairs: BTreeSet<(String, String)>,
     pub(crate) result_val: Option<SymVal>,
     pub(crate) spec_depth: usize,
     pub(crate) terminated: bool,
@@ -132,6 +134,7 @@ impl<'a> VcGen<'a> {
         self.var_types.clear();
         self.path_conds.clear();
         self.seq_facts.clear();
+        self.f64_axiom_pairs.clear();
         self.result_val = None;
         self.terminated = false;
 
@@ -676,6 +679,7 @@ pub(crate) fn extract_fn_contract_formulas(
         var_types: HashMap::new(),
         path_conds: Vec::new(),
         seq_facts: Vec::new(),
+        f64_axiom_pairs: BTreeSet::new(),
         result_val: None,
         spec_depth: 0,
         terminated: false,

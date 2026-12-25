@@ -337,6 +337,9 @@ impl<'a> Interp<'a> {
                 let v = self.eval_expr(inner, env)?;
                 match op {
                     UnOp::Neg => {
+                        if let Value::Float(f) = v {
+                            return Ok(Value::Float(-f));
+                        }
                         let r = v.as_int()?.checked_neg().ok_or("integer overflow")?;
                         check_bounds(r, ty)?;
                         Ok(Value::Int(r))
