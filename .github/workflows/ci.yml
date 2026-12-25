@@ -56,8 +56,12 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - name: Run full test and soundness fuzz suite
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo test
       - name: Build release binary
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo build --release --locked
       - uses: actions/setup-python@v7
         with:

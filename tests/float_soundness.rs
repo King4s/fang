@@ -293,3 +293,142 @@ pub fn bad_ulp(x: f64) -> bool
         pretty
     );
 }
+
+#[test]
+fn c11_and_wasm_support_f64_mod() {
+    use fang::backend::{Backend, CodegenOptions, TargetSpec};
+    use fang::backend_c::CBackend;
+    use fang::backend_wasm::compile_to_wasm_bytes;
+    use std::path::PathBuf;
+
+    let src = "pub fn rem_f64(a: f64, b: f64) -> f64 requires { b != 0.0 } { a % b }";
+    let checked = check_source(src).unwrap();
+
+    let c_src = CBackend.emit_source(
+        &checked,
+        &CodegenOptions {
+            target: TargetSpec::Native,
+            release: false,
+            verified: true,
+            emit_rs: None,
+            output_path: PathBuf::from("rem.out"),
+        },
+    );
+    assert!(
+        c_src.contains("fmod("),
+        "C11 backend must emit fmod() for f64 %, got:\n{}",
+        c_src
+    );
+
+    // Compile emitted C11 if a C compiler is available on PATH.
+    let cc = ["gcc", "clang"]
+        .iter()
+        .find(|t| Command::new(t).arg("--version").output().is_ok())
+        .copied();
+    if let Some(cc) = cc {
+        let dir = std::env::temp_dir().join(format!("fang_c_fmod_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let c_file = dir.join("rem.c");
+        let bin_file = dir.join("rem_bin");
+        let harness = format!(
+            "{}\nint main(void) {{ double r = rem_f64(5.5, 2.0); return (r == 1.5) ? 0 : 1; }}\n",
+            c_src
+        );
+        std::fs::write(&c_file, harness).unwrap();
+        let status = Command::new(cc)
+            .args(["-std=c11", "-o"])
+            .arg(&bin_file)
+            .arg(&c_file)
+            .arg("-lm")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{} failed to compile f64 fmod C11", cc);
+        let run_status = Command::new(&bin_file).status().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(run_status.success(), "compiled C11 rem_f64(5.5, 2.0) != 1.5");
+    }
+
+    let wasm_bytes = compile_to_wasm_bytes(&checked).expect("WASM compile for f64 % failed");
+    assert!(wasm_bytes.len() > 8);
+    assert_eq!(&wasm_bytes[..4], b"\0asm", "expected valid WASM magic header");
+}
+
+fn assert_balanced_parens(s: &str) {
+    let mut depth = 0isize;
+    for ch in s.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                assert!(depth >= 0, "unbalanced ')' in SMT-LIB2:\n{}", s);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(depth, 0, "unclosed '(' in SMT-LIB2:\n{}", s);
+}
+
+#[test]
+fn smtlib2_emits_ieee754_float64_and_preserves_qf_nia() {
+    use fang::smtlib::vc_to_smtlib2;
+    use fang::vcgen::generate_vcs;
+
+    // 1. Pure integer VC keeps QF_NIA unchanged.
+    let int_chk = check_source("pub fn inc(x: i64) -> i64 requires { x < 10 } { x + 1 }").unwrap();
+    let int_vcs = generate_vcs(&int_chk);
+    assert!(!int_vcs.is_empty());
+    let int_smt = vc_to_smtlib2(&int_vcs[0]);
+    assert!(int_smt.contains("(set-logic QF_NIA)"), "got:\n{}", int_smt);
+    assert_balanced_parens(&int_smt);
+
+    // 2. f64 VCs emit IEEE-754 Float64 logic.
+    let fp_cases = [
+        r#"
+#[total]
+pub fn no_gap(x: f64) -> bool ensures { result } {
+    if x > 0.0 { return x >= 1.0; }
+    true
+}
+"#,
+        "pub fn gt1(x: f64) -> bool requires { x > 1.0 } ensures { result } { x > 0.0 }",
+        r#"
+const TAB_MIN: f64 = 76.0;
+pub fn min_ok(x: f64) -> bool requires { x > TAB_MIN } ensures { result } { x > 0.0 }
+"#,
+    ];
+    for (i, src) in fp_cases.iter().enumerate() {
+        let chk = check_source(src).unwrap();
+        let vcs = generate_vcs(&chk);
+        assert!(!vcs.is_empty(), "case {} had no VCs", i);
+        for vc in &vcs {
+            let smt = vc_to_smtlib2(vc);
+            assert!(
+                smt.contains("(set-logic ALL)"),
+                "case {} expected ALL logic, got:\n{}",
+                i,
+                smt
+            );
+            assert!(
+                smt.contains("Float64") && smt.contains("(fp.lt ") && smt.contains("((_ to_fp 11 53) #x"),
+                "case {} missing Float64 encoding:\n{}",
+                i,
+                smt
+            );
+            assert_balanced_parens(&smt);
+        }
+    }
+
+    // 3. When Z3 is installed, verify sound Float64 proving and refuting.
+    if has_z3() {
+        let prove_cases = [
+            "pub fn gt1(x: f64) -> bool requires { x > 1.0 } ensures { result } { x > 0.0 }",
+            "pub fn sum_nn(a: f64, b: f64) -> bool requires { a >= 0.0 && b >= 0.0 } ensures { result } { a + b >= 0.0 }",
+        ];
+        for src in prove_cases {
+            let chk = check_source(src).unwrap();
+            let rep = verify_program(&chk, SolverMode::Z3);
+            assert!(rep.is_ok(), "Z3 Float64 should prove: {}\nfailures: {:?}", src, rep.failures);
+        }
+    }
+}

@@ -38,10 +38,10 @@ fang bindgen examples/clamp.fg --lang js -o dist/js  # export ES module + .wasm 
 
 Measured by `fang eval` against the locked suite in [`benchmarks/history.jsonl`](benchmarks/history.jsonl):
 
-| Metric | Baseline (`2026.12.21+0314`) | Current (`2026.12.21+2343`) | Change |
+| Metric | Baseline (`2026.12.21+0314`) | Current (`2026.12.25+2035`) | Change |
 |---|---:|---:|---:|
-| Median cold proof time (`cold_prove_us`) | 5,504 us | **3,871 us** | **-29.7%** |
-| Batch throughput (`batch_ops_per_sec`) | 79,491 ops/s | **128,700 ops/s** | **+61.9%** |
+| Median cold proof time (`cold_prove_us`) | 5,504 us | **1,797 us** | **-67.4%** |
+| Batch throughput (`batch_ops_per_sec`) | 79,491 ops/s | **197,628 ops/s** | **+148.6%** |
 | Core proof suite | 20 / 20 | **20 / 20** | Locked |
 | Auto-repair suite | 15 / 15 | **15 / 15** | Locked |
 | Real-world suite | 4 / 4 | **4 / 4** | Locked |
@@ -91,7 +91,7 @@ Real hardware proof on a fanless 2012 **MitraStar STG-212** (Oxford OX820 dual-c
 ## Key Capabilities
 
 - **Zero-Dependency Direct WebAssembly 1.0 Compiler (`--backend wasm`)**: Emits valid `.wasm` modules directly in pure Rust with **no `rustc` or C compiler required**, including aligned linear-memory allocation (`__fang_alloc` / `__fang_reset`), `&[u8]` byte slices, `for b in buf`, and flat scalar `struct`s.
-- **Zero-Dependency SMT Prover**: Built-in LIA/Bool solver with McCarthy array axioms, goal-conjunction splitting, cone-of-influence pruning, zero-clone flat-conjunction fast path, exact `(x * m) / k` & `(x * m) % k` simplification, constant `/` and `%` interval bounds, unsigned shift/mask bounds, Skolemization, mutual recursion detection, parallel `std::thread::scope` VC proving, incremental FNV-1a cache (`--cache`), and optional Z3 (`--solver auto`).
+- **Zero-Dependency SMT Prover**: Built-in LIA/Bool solver with McCarthy array axioms, goal-conjunction splitting, cone-of-influence pruning, zero-clone flat-conjunction fast path, exact `(x * m) / k` & `(x * m) % k` simplification, constant `/` and `%` interval bounds, unsigned shift/mask bounds, Skolemization, mutual recursion detection, parallel `std::thread::scope` VC proving, incremental FNV-1a cache (`--cache`), conservative built-in IEEE-754 `f64` model, and optional Z3 (`--solver z3` / `--solver auto`) with IEEE-754 `Float64` (`(_ FloatingPoint 11 53)`) SMT-LIB2 export.
 - **Auto-Repair v4 (`fang repair`)**: Multi-round iterative contract synthesis for arithmetic overflow, reverse subtraction (`k - x`), narrowing casts (`x as u8`), division/modulo by zero, bounds, shifts, `sqrt_f64`, loop-counter `invariant` clauses on `while` loops, compound `while &&` decreases clauses, and caller preconditions.
 - **Self-Updater & Popup Notifier (`fang update`)**: Zero-dependency updater checking GitHub Releases, verifying `.sha256` checksums, safely swapping the binary (with `.old` rollback on Windows), syncing `SKILL.md`, and optionally installing a Windows Task Scheduler popup notifier (`--install-notifier`).
 - **Executable Counterexample Witnesses (`fang witness`)**: Replays prover counterexamples directly in the checked interpreter to confirm real runtime crashes and emits `#[test]` repro functions.

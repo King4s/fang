@@ -333,6 +333,8 @@ impl<'a> CEmitter<'a> {
                 let r = self.fmt_expr(b);
                 if *op == BinOp::Implies {
                     format!("((!({})) || ({}))", l, r)
+                } else if *op == BinOp::Mod && *self.checked.expr_type(a) == Type::F64 {
+                    format!("fmod({}, {})", l, r)
                 } else {
                     format!("(({}) {} ({}))", l, op, r)
                 }

@@ -7,6 +7,9 @@ use crate::vcgen::{Formula, Term, VerificationCondition};
 
 /// Serialize a verification condition into an SMT-LIB2 refutation query.
 pub fn vc_to_smtlib2(vc: &VerificationCondition) -> String {
+    if let Some(fp_smt) = crate::smtlib_fp::try_vc_to_smtlib2_fp(vc) {
+        return fp_smt;
+    }
     let mut ints = BTreeSet::new();
     let mut bools = BTreeSet::new();
 
@@ -95,7 +98,7 @@ fn parse_z3_model(output: &str) -> Vec<(String, String)> {
     res
 }
 
-fn sanitize_sym(s: &str) -> String {
+pub(crate) fn sanitize_sym(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         s.to_string()
     } else {

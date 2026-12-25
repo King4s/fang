@@ -508,6 +508,28 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
         let is_64 = matches!(lty, Type::I64 | Type::U64);
         let is_f64 = lty == Type::F64;
         let is_u = lty.is_unsigned();
+        if is_f64 && op == BinOp::Mod {
+            // IEEE-754 truncated remainder matching Rust `%` / C `fmod`: a - trunc(a / b) * b.
+            let la = self.alloc_local(0x7C);
+            let lb = self.alloc_local(0x7C);
+            self.code.push(0x21); // local.set lb (rhs)
+            push_uleb32(&mut self.code, lb);
+            self.code.push(0x21); // local.set la (lhs)
+            push_uleb32(&mut self.code, la);
+            self.code.push(0x20); // local.get la
+            push_uleb32(&mut self.code, la);
+            self.code.push(0x20); // local.get la
+            push_uleb32(&mut self.code, la);
+            self.code.push(0x20); // local.get lb
+            push_uleb32(&mut self.code, lb);
+            self.code.push(0xA3); // f64.div
+            self.code.push(0x9D); // f64.trunc
+            self.code.push(0x20); // local.get lb
+            push_uleb32(&mut self.code, lb);
+            self.code.push(0xA2); // f64.mul
+            self.code.push(0xA1); // f64.sub
+            return Ok(());
+        }
         let opcode = if is_f64 {
             match op {
                 BinOp::Add => 0xA0, BinOp::Sub => 0xA1, BinOp::Mul => 0xA2, BinOp::Div => 0xA3,
