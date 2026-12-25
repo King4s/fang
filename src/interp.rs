@@ -125,6 +125,8 @@ impl<'a> Interp<'a> {
             env.insert(p.name.clone(), v.clone());
         }
         let prev_ret = self.pending_return.take();
+        let prev_brk = std::mem::replace(&mut self.pending_break, false);
+        let prev_cnt = std::mem::replace(&mut self.pending_continue, false);
         let prev_enum = self.ret_enum.take();
         self.ret_enum = match &f.ret_type {
             Type::Enum(en) => Some(en.clone()),
@@ -136,6 +138,8 @@ impl<'a> Interp<'a> {
         };
         self.ret_enum = prev_enum;
         self.pending_return = prev_ret;
+        self.pending_break = prev_brk;
+        self.pending_continue = prev_cnt;
         // Copy back mutated &mut slice arguments into caller environment
         for (p, aexpr) in f.params.iter().zip(arg_exprs.iter()) {
             if matches!(p.ty, Type::MutSlice(_)) {
@@ -166,6 +170,25 @@ impl<'a> Interp<'a> {
         res
     }
 
+    fn has_pending_flow(&self) -> bool {
+        self.pending_return.is_some() || self.pending_break || self.pending_continue
+    }
+
+    fn take_pending_flow(&mut self) -> Option<Flow> {
+        if let Some(rv) = self.pending_return.take() {
+            return Some(Flow::Return(rv));
+        }
+        if self.pending_break {
+            self.pending_break = false;
+            return Some(Flow::Break);
+        }
+        if self.pending_continue {
+            self.pending_continue = false;
+            return Some(Flow::Continue);
+        }
+        None
+    }
+
     fn eval_block_inner(
         &mut self,
         block: &Block,
@@ -177,9 +200,7 @@ impl<'a> Interp<'a> {
             match stmt {
                 Stmt::Let { name, value, .. } => {
                     let v = self.eval_expr(value, env)?;
-                    if let Some(rv) = self.pending_return.take() {
-                        return Ok(Flow::Return(rv));
-                    }
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
                     shadows
                         .entry(name.clone())
                         .or_insert_with(|| env.get(name).cloned());
@@ -187,9 +208,7 @@ impl<'a> Interp<'a> {
                 }
                 Stmt::Assign { name, value, .. } => {
                     let v = self.eval_expr(value, env)?;
-                    if let Some(rv) = self.pending_return.take() {
-                        return Ok(Flow::Return(rv));
-                    }
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
                     env.insert(name.clone(), v);
                 }
                 Stmt::IndexAssign {
@@ -199,13 +218,10 @@ impl<'a> Interp<'a> {
                     ..
                 } => {
                     let val = self.eval_expr(value, env)?;
-                    if let Some(rv) = self.pending_return.take() {
-                        return Ok(Flow::Return(rv));
-                    }
-                    let idx = self.eval_expr(index, env)?.as_int()?;
-                    if let Some(rv) = self.pending_return.take() {
-                        return Ok(Flow::Return(rv));
-                    }
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
+                    let idx_val = self.eval_expr(index, env)?;
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
+                    let idx = idx_val.as_int()?;
                     let arr = env
                         .get_mut(target)
                         .ok_or_else(|| format!("unbound variable '{}'", target))?;
@@ -230,9 +246,7 @@ impl<'a> Interp<'a> {
                     ..
                 } => {
                     let val = self.eval_expr(value, env)?;
-                    if let Some(rv) = self.pending_return.take() {
-                        return Ok(Flow::Return(rv));
-                    }
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
                     let st = env
                         .get_mut(target)
                         .ok_or_else(|| format!("unbound variable '{}'", target))?;
@@ -250,8 +264,12 @@ impl<'a> Interp<'a> {
                     body,
                     ..
                 } => {
-                    let s = self.eval_expr(start, env)?.as_int()?;
-                    let e = self.eval_expr(end, env)?.as_int()?;
+                    let sv = self.eval_expr(start, env)?;
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
+                    let s = sv.as_int()?;
+                    let ev = self.eval_expr(end, env)?;
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
+                    let e = ev.as_int()?;
                     let prev = env.get(var).cloned();
                     let mut i = s;
                     while i < e {
@@ -271,7 +289,10 @@ impl<'a> Interp<'a> {
                     }
                 }
                 Stmt::While { cond, body, .. } => {
-                    while self.eval_expr(cond, env)?.as_bool()? {
+                    loop {
+                        let cv = self.eval_expr(cond, env)?;
+                        if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
+                        if !cv.as_bool()? { break; }
                         self.tick()?;
                         match self.eval_block(body, env)? {
                             Flow::Return(v) => return Ok(Flow::Return(v)),
@@ -283,7 +304,9 @@ impl<'a> Interp<'a> {
                 Stmt::Break(_) => return Ok(Flow::Break),
                 Stmt::Continue(_) => return Ok(Flow::Continue),
                 Stmt::Assert { expr, .. } => {
-                    if !self.eval_expr(expr, env)?.as_bool()? {
+                    let cv = self.eval_expr(expr, env)?;
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
+                    if !cv.as_bool()? {
                         return Err("runtime assertion failed".into());
                     }
                 }
@@ -292,9 +315,7 @@ impl<'a> Interp<'a> {
                     let v = match value {
                         Some(e) => {
                             let val = self.eval_expr(e, env)?;
-                            if let Some(rv) = self.pending_return.take() {
-                                return Ok(Flow::Return(rv));
-                            }
+                            if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
                             val
                         }
                         None => Value::Unit,
@@ -303,6 +324,7 @@ impl<'a> Interp<'a> {
                 }
                 Stmt::Print { expr, newline, .. } => {
                     let v = self.eval_expr(expr, env)?;
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
                     self.line_buf.push_str(&v.display());
                     if *newline {
                         let line = std::mem::take(&mut self.line_buf);
@@ -311,27 +333,13 @@ impl<'a> Interp<'a> {
                 }
                 Stmt::Expr(e) => {
                     let _ = self.eval_expr(e, env)?;
-                    if let Some(rv) = self.pending_return.take() {
-                        return Ok(Flow::Return(rv));
-                    }
-                    if self.pending_break {
-                        self.pending_break = false;
-                        return Ok(Flow::Break);
-                    }
-                    if self.pending_continue {
-                        self.pending_continue = false;
-                        return Ok(Flow::Continue);
-                    }
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
                 }
             }
         }
         if let Some(tail) = &block.tail {
             let v = self.eval_expr(tail, env)?;
-            if let Some(rv) = self.pending_return.take() {
-                Ok(Flow::Return(rv))
-            } else {
-                Ok(Flow::Next(v))
-            }
+            if let Some(fl) = self.take_pending_flow() { Ok(fl) } else { Ok(Flow::Next(v)) }
         } else {
             Ok(Flow::Next(Value::Unit))
         }
@@ -356,6 +364,7 @@ impl<'a> Interp<'a> {
             ExprKind::Result => Err("'result' evaluated at runtime".into()),
             ExprKind::Unary(op, inner) => {
                 let v = self.eval_expr(inner, env)?;
+                if self.has_pending_flow() { return Ok(Value::Unit); }
                 match op {
                     UnOp::Neg => {
                         if let Value::Float(f) = v {
@@ -370,9 +379,7 @@ impl<'a> Interp<'a> {
             }
             ExprKind::Binary(op, lhs, rhs) => {
                 let lv = self.eval_expr(lhs, env)?;
-                if self.pending_return.is_some() {
-                    return Ok(Value::Unit);
-                }
+                if self.has_pending_flow() { return Ok(Value::Unit); }
                 if matches!(op, BinOp::And) && !lv.as_bool()? {
                     return Ok(Value::Bool(false));
                 }
@@ -383,9 +390,7 @@ impl<'a> Interp<'a> {
                     return Ok(Value::Bool(true));
                 }
                 let rv = self.eval_expr(rhs, env)?;
-                if self.pending_return.is_some() {
-                    return Ok(Value::Unit);
-                }
+                if self.has_pending_flow() { return Ok(Value::Unit); }
                 eval_binary_val(op, lv, rv, ty)
             }
             ExprKind::If {
@@ -393,7 +398,9 @@ impl<'a> Interp<'a> {
                 then_branch,
                 else_branch,
             } => {
-                if self.eval_expr(cond, env)?.as_bool()? {
+                let cv = self.eval_expr(cond, env)?;
+                if self.has_pending_flow() { return Ok(Value::Unit); }
+                if cv.as_bool()? {
                     match self.eval_block(then_branch, env)? {
                         Flow::Next(v) => Ok(v),
                         Flow::Return(v) => {
@@ -435,40 +442,56 @@ impl<'a> Interp<'a> {
                     "read_line" => return Ok(Value::Str(String::new())),
                     "vec_new" => return Ok(Value::Array(Vec::new())),
                     "sqrt_f64" => {
-                        let x = self.eval_expr(&args[0], env)?.as_float()?;
+                        let xv = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        let x = xv.as_float()?;
                         if x < 0.0 {
                             return Err("sqrt_f64 of negative number".into());
                         }
                         return Ok(Value::Float(x.sqrt()));
                     }
-                    "str_from" => return Ok(Value::Str(self.eval_expr(&args[0], env)?.as_str()?)),
+                    "str_from" => {
+                        let v = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        return Ok(Value::Str(v.as_str()?));
+                    }
                     "str_concat" => {
-                        let a = self.eval_expr(&args[0], env)?.as_str()?;
-                        let b = self.eval_expr(&args[1], env)?.as_str()?;
-                        return Ok(Value::Str(format!("{}{}", a, b)));
+                        let av = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        let bv = self.eval_expr(&args[1], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        return Ok(Value::Str(format!("{}{}", av.as_str()?, bv.as_str()?)));
                     }
                     "str_len" => {
-                        let a = self.eval_expr(&args[0], env)?.as_str()?;
-                        return Ok(Value::Int(a.len() as i128));
+                        let av = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        return Ok(Value::Int(av.as_str()?.len() as i128));
                     }
                     "fs_read" => {
-                        let p = self.eval_expr(&args[0], env)?.as_str()?;
-                        return Ok(Value::Str(std::fs::read_to_string(p).unwrap_or_default()));
+                        let pv = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        return Ok(Value::Str(std::fs::read_to_string(pv.as_str()?).unwrap_or_default()));
                     }
                     "fs_write" => {
-                        let p = self.eval_expr(&args[0], env)?.as_str()?;
-                        let d = self.eval_expr(&args[1], env)?.as_str()?;
-                        return Ok(Value::Bool(std::fs::write(p, d).is_ok()));
+                        let pv = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        let dv = self.eval_expr(&args[1], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        return Ok(Value::Bool(std::fs::write(pv.as_str()?, dv.as_str()?).is_ok()));
                     }
                     "test_assert" => {
-                        if !self.eval_expr(&args[0], env)?.as_bool()? {
+                        let cv = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        if !cv.as_bool()? {
                             return Err("runtime assert! failed".into());
                         }
                         return Ok(Value::Unit);
                     }
                     "assert_eq" => {
                         let lv = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
                         let rv = self.eval_expr(&args[1], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
                         if lv != rv {
                             return Err(format!("assert_eq! failed: left={} != right={}", lv.display(), rv.display()));
                         }
@@ -479,9 +502,7 @@ impl<'a> Interp<'a> {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
                     let v = self.eval_expr(a, env)?;
-                    if self.pending_return.is_some() {
-                        return Ok(Value::Unit);
-                    }
+                    if self.has_pending_flow() { return Ok(Value::Unit); }
                     vals.push(v);
                 }
                 self.call_fn(callee, &mut vals, args, env)
@@ -490,6 +511,7 @@ impl<'a> Interp<'a> {
                 match method.as_str() {
                     "push" => {
                         let val = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
                         if let ExprKind::Var(name) = &receiver.kind {
                             if let Some(Value::Array(elems)) = env.get_mut(name) {
                                 elems.push(val);
@@ -506,18 +528,18 @@ impl<'a> Interp<'a> {
                         Err("pop() requires Vec variable".into())
                     }
                     "concat" => {
-                        let a = self.eval_expr(receiver, env)?.as_str()?;
-                        let b = self.eval_expr(&args[0], env)?.as_str()?;
-                        Ok(Value::Str(format!("{}{}", a, b)))
+                        let av = self.eval_expr(receiver, env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        let bv = self.eval_expr(&args[0], env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        Ok(Value::Str(format!("{}{}", av.as_str()?, bv.as_str()?)))
                     }
                     _ => Err(format!("unknown method '{}'", method)),
                 }
             }
             ExprKind::Try(inner) => {
                 let v = self.eval_expr(inner, env)?;
-                if self.pending_return.is_some() {
-                    return Ok(Value::Unit);
-                }
+                if self.has_pending_flow() { return Ok(Value::Unit); }
                 match v {
                     Value::Enum {
                         variant,
@@ -550,7 +572,11 @@ impl<'a> Interp<'a> {
                 ..
             } => {
                 let pv = match payload {
-                    Some(e) => Some(Box::new(self.eval_expr(e, env)?)),
+                    Some(e) => {
+                        let v = self.eval_expr(e, env)?;
+                        if self.has_pending_flow() { return Ok(Value::Unit); }
+                        Some(Box::new(v))
+                    }
                     None => None,
                 };
                 Ok(Value::Enum {
@@ -561,6 +587,7 @@ impl<'a> Interp<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 let sv = self.eval_expr(scrutinee, env)?;
+                if self.has_pending_flow() { return Ok(Value::Unit); }
                 let (en, var, pl) = match sv {
                     Value::Enum {
                         enum_name,
@@ -601,7 +628,10 @@ impl<'a> Interp<'a> {
             ExprKind::Forall { .. } => Ok(Value::Bool(true)),
             ExprKind::Index { base, index } => {
                 let bv = self.eval_expr(base, env)?;
-                let idx = self.eval_expr(index, env)?.as_int()?;
+                if self.has_pending_flow() { return Ok(Value::Unit); }
+                let idx_val = self.eval_expr(index, env)?;
+                if self.has_pending_flow() { return Ok(Value::Unit); }
+                let idx = idx_val.as_int()?;
                 match bv {
                     Value::Array(elems) => {
                         if idx < 0 || (idx as usize) >= elems.len() {
@@ -612,36 +642,46 @@ impl<'a> Interp<'a> {
                     other => Err(format!("cannot index {:?}", other)),
                 }
             }
-            ExprKind::Len(base) => match self.eval_expr(base, env)? {
-                Value::Array(elems) => Ok(Value::Int(elems.len() as i128)),
-                other => Err(format!(".len() on {:?}", other)),
-            },
+            ExprKind::Len(base) => {
+                let bv = self.eval_expr(base, env)?;
+                if self.has_pending_flow() { return Ok(Value::Unit); }
+                match bv {
+                    Value::Array(elems) => Ok(Value::Int(elems.len() as i128)),
+                    other => Err(format!(".len() on {:?}", other)),
+                }
+            }
             ExprKind::ArrayLit(elems) => {
                 let mut vals = Vec::with_capacity(elems.len());
                 for e in elems {
-                    vals.push(self.eval_expr(e, env)?);
+                    let v = self.eval_expr(e, env)?;
+                    if self.has_pending_flow() { return Ok(Value::Unit); }
+                    vals.push(v);
                 }
                 Ok(Value::Array(vals))
             }
             ExprKind::StructLit { fields, .. } => {
                 let mut map = HashMap::new();
                 for (k, e) in fields {
-                    map.insert(k.clone(), self.eval_expr(e, env)?);
+                    let v = self.eval_expr(e, env)?;
+                    if self.has_pending_flow() { return Ok(Value::Unit); }
+                    map.insert(k.clone(), v);
                 }
                 Ok(Value::Struct(map))
             }
-            ExprKind::FieldAccess { base, field } => match self.eval_expr(base, env)? {
-                Value::Struct(map) => map
-                    .get(field)
-                    .cloned()
-                    .ok_or_else(|| format!("missing field '{}'", field)),
-                other => Err(format!("field access on {:?}", other)),
-            },
+            ExprKind::FieldAccess { base, field } => {
+                let bv = self.eval_expr(base, env)?;
+                if self.has_pending_flow() { return Ok(Value::Unit); }
+                match bv {
+                    Value::Struct(map) => map
+                        .get(field)
+                        .cloned()
+                        .ok_or_else(|| format!("missing field '{}'", field)),
+                    other => Err(format!("field access on {:?}", other)),
+                }
+            }
             ExprKind::Cast { expr: inner, ty: target } => {
                 let v = self.eval_expr(inner, env)?;
-                if self.pending_return.is_some() {
-                    return Ok(Value::Unit);
-                }
+                if self.has_pending_flow() { return Ok(Value::Unit); }
                 if *target == Type::F64 {
                     Ok(Value::Float(v.as_float()?))
                 } else {

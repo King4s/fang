@@ -100,7 +100,11 @@ fn emit_js_wrapper_method(checked: &CheckedProgram, f: &Function, uses_dm_any: &
             call_args.push(format!("{}_b.length", p.name));
         } else if let Some(def) = is_ffi_flat_struct(checked, &p.ty) {
             for fld in &def.fields {
-                call_args.push(format!("{}.{}", p.name, fld.name));
+                if matches!(fld.ty, Type::I64 | Type::U64) {
+                    call_args.push(format!("BigInt({}.{})", p.name, fld.name));
+                } else {
+                    call_args.push(format!("{}.{}", p.name, fld.name));
+                }
             }
         } else if matches!(p.ty, Type::I64 | Type::U64) {
             call_args.push(format!("BigInt({})", p.name));
@@ -135,7 +139,7 @@ fn emit_js_wrapper_method(checked: &CheckedProgram, f: &Function, uses_dm_any: &
         let wrapped = js_wrap_return(&f.ret_type, &call);
         format!("{} const __r = {};{} return __r;", pre.join(" "), wrapped, reset)
     };
-    let arg_checks = crate::bindgen_req::emit_js_arg_checks(f).join(" ");
+    let arg_checks = crate::bindgen_req::emit_js_arg_checks(checked, f).join(" ");
     let (req_lines, _, uses_dm) = crate::bindgen_req::emit_js_requires(checked, f);
     *uses_dm_any |= uses_dm;
     let reqs = req_lines.join(" ");
@@ -237,7 +241,7 @@ pub(crate) fn emit_js_wasm_bindings(
             } else {
                 format!("return {};", js_wrap_return(&f.ret_type, &call_expr))
             };
-            let arg_checks = crate::bindgen_req::emit_js_arg_checks(f).join(" ");
+            let arg_checks = crate::bindgen_req::emit_js_arg_checks(checked, f).join(" ");
             let (req_lines, _, uses_dm) = crate::bindgen_req::emit_js_requires(checked, f);
             uses_dm_any |= uses_dm;
             let reqs = req_lines.join(" ");

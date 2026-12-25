@@ -1,6 +1,8 @@
 use crate::ast::{BinOp, CheckedProgram, Expr, ExprKind, Function, Type, UnOp};
 
-pub(crate) const PY_TDIV_HELPERS: &str = "def _fang_tdiv(a, b):\n    if b == 0:\n        raise ValueError(\"Fang precondition violated: division by zero\")\n    q = abs(a) // abs(b)\n    return -q if (a < 0) ^ (b < 0) else q\n\ndef _fang_trem(a, b):\n    return a - _fang_tdiv(a, b) * b\n\n";
+pub(crate) const PY_PREAMBLE_HELPERS: &str = "_fang_len = len\n_fang_bytes = bytes\n_fang_bytearray = bytearray\n_fang_int = int\n_fang_bool = bool\n_fang_str = str\n_fang_abs = abs\n_fang_zip = zip\n_fang_iter = iter\n_fang_hasattr = hasattr\n_fang_isinstance = isinstance\n_fang_ValueError = ValueError\n_fang_TypeError = TypeError\n\ndef _fang_check_bytes(_b, _name):\n    if _fang_isinstance(_b, (_fang_bytes, _fang_bytearray)):\n        return _b\n    if _fang_isinstance(_b, (_fang_int, _fang_str)):\n        raise _fang_ValueError(f\"Fang argument '{_name}' must be bytes or sequence of u8\")\n    try:\n        _it = _fang_iter(_b)\n    except _fang_TypeError:\n        raise _fang_ValueError(f\"Fang argument '{_name}' must be bytes or sequence of u8\")\n    _out = _fang_bytearray()\n    for _e in _it:\n        if _fang_isinstance(_e, _fang_bool) or not _fang_isinstance(_e, _fang_int) or _e < 0 or _e > 255:\n            raise _fang_ValueError(f\"Fang argument '{_name}' element out of range for u8\")\n        _out.append(_e)\n    return _fang_bytes(_out)\n\n";
+
+pub(crate) const PY_TDIV_HELPERS: &str = "def _fang_tdiv(a, b):\n    if b == 0:\n        raise _fang_ValueError(\"Fang precondition violated: division by zero\")\n    q = _fang_abs(a) // _fang_abs(b)\n    return -q if (a < 0) ^ (b < 0) else q\n\ndef _fang_trem(a, b):\n    return a - _fang_tdiv(a, b) * b\n\n";
 
 pub(crate) const JS_TDIV_HELPERS: &str = "\
 function _fang_tdiv(a, b) {\n\
@@ -22,35 +24,73 @@ function _fang_trem(a, b) {\n\
   return a % b;\n\
 }\n";
 
-/// Emit Python runtime integer argument range checks (`ValueError` on bool or out-of-range).
-pub(crate) fn emit_python_arg_checks(f: &Function) -> Vec<String> {
+/// Emit Python runtime argument range checks (`ValueError` on bool, invalid bytes, or out-of-range).
+pub(crate) fn emit_python_arg_checks(checked: &CheckedProgram, f: &Function) -> Vec<String> {
     let mut out = Vec::new();
     for p in &f.params {
         if let Some((min, max)) = p.ty.int_bounds_for(64) {
             out.push(format!(
-                "if isinstance({n}, bool) or not isinstance({n}, int) or {n} < {min} or {n} > {max}: raise ValueError(\"Fang argument '{n}' out of range for {ty}\")",
+                "if _fang_isinstance({n}, _fang_bool) or not _fang_isinstance({n}, _fang_int) or {n} < {min} or {n} > {max}: raise _fang_ValueError(\"Fang argument '{n}' out of range for {ty}\")",
                 n = p.name, min = min, max = max, ty = p.ty
             ));
+        } else if p.ty.is_byte_slice() {
+            out.push(format!("{n} = _fang_check_bytes({n}, \"{n}\")", n = p.name));
+        } else if let Some(def) = crate::backend_wasm::is_ffi_flat_struct(checked, &p.ty) {
+            out.push(format!(
+                "if not _fang_isinstance({n}, {st}): raise _fang_ValueError(\"Fang argument '{n}' must be an instance of {st}\")",
+                n = p.name, st = def.name
+            ));
+            for fld in &def.fields {
+                if let Some((min, max)) = fld.ty.int_bounds_for(64) {
+                    out.push(format!(
+                        "if _fang_isinstance({n}.{fnm}, _fang_bool) or not _fang_isinstance({n}.{fnm}, _fang_int) or {n}.{fnm} < {min} or {n}.{fnm} > {max}: raise _fang_ValueError(\"Fang argument '{n}.{fnm}' out of range for {ty}\")",
+                        n = p.name, fnm = fld.name, min = min, max = max, ty = fld.ty
+                    ));
+                }
+            }
         }
     }
     out
 }
 
-/// Emit JS/TS runtime integer argument range checks (`RangeError` on invalid or out-of-range).
-pub(crate) fn emit_js_arg_checks(f: &Function) -> Vec<String> {
+fn emit_js_int_check(expr_js: &str, label: &str, ty: &Type) -> Option<String> {
+    if matches!(ty, Type::I64 | Type::U64) {
+        let (min, max) = ty.int_bounds_for(32).unwrap();
+        Some(format!(
+            "if (typeof {e} !== 'bigint' && !Number.isInteger({e})) throw new RangeError(\"Fang argument '{l}' must be an integer\"); {{ const __v = BigInt({e}); if (__v < {min}n || __v > {max}n) throw new RangeError(\"Fang argument '{l}' out of range for {ty}\"); }}",
+            e = expr_js, l = label, min = min, max = max, ty = ty
+        ))
+    } else {
+        let (min, max) = ty.int_bounds_for(32)?;
+        Some(format!(
+            "if (typeof {e} !== 'number' || !Number.isInteger({e}) || {e} < {min} || {e} > {max}) throw new RangeError(\"Fang argument '{l}' out of range for {ty}\");",
+            e = expr_js, l = label, min = min, max = max, ty = ty
+        ))
+    }
+}
+
+/// Emit JS/TS runtime argument range checks (`RangeError` on invalid or out-of-range).
+pub(crate) fn emit_js_arg_checks(checked: &CheckedProgram, f: &Function) -> Vec<String> {
     let mut out = Vec::new();
     for p in &f.params {
-        if matches!(p.ty, Type::I64 | Type::U64) {
-            let (min, max) = p.ty.int_bounds_for(32).unwrap();
+        if let Some(chk) = emit_js_int_check(&p.name, &p.name, &p.ty) {
+            out.push(chk);
+        } else if p.ty.is_byte_slice() {
             out.push(format!(
-                "if (typeof {n} !== 'bigint' && !Number.isInteger({n})) throw new RangeError(\"Fang argument '{n}' must be an integer\"); {{ const __v = BigInt({n}); if (__v < {min}n || __v > {max}n) throw new RangeError(\"Fang argument '{n}' out of range for {ty}\"); }}",
-                n = p.name, min = min, max = max, ty = p.ty
+                "if (!({n} instanceof Uint8Array)) {{ if (!Array.isArray({n}) && !({n} && typeof {n}[Symbol.iterator] === 'function')) throw new RangeError(\"Fang argument '{n}' must be a Uint8Array or array of u8\"); for (const __e of {n}) {{ if (typeof __e !== 'number' || !Number.isInteger(__e) || __e < 0 || __e > 255) throw new RangeError(\"Fang argument '{n}' element out of range for u8\"); }} }}",
+                n = p.name
             ));
-        } else if let Some((min, max)) = p.ty.int_bounds_for(32) {
+        } else if let Some(def) = crate::backend_wasm::is_ffi_flat_struct(checked, &p.ty) {
             out.push(format!(
-                "if (typeof {n} !== 'number' || !Number.isInteger({n}) || {n} < {min} || {n} > {max}) throw new RangeError(\"Fang argument '{n}' out of range for {ty}\");",
-                n = p.name, min = min, max = max, ty = p.ty
+                "if ({n} === null || typeof {n} !== 'object') throw new RangeError(\"Fang argument '{n}' must be an object of {st}\");",
+                n = p.name, st = def.name
             ));
+            for fld in &def.fields {
+                let expr_js = format!("{}.{}", p.name, fld.name);
+                if let Some(chk) = emit_js_int_check(&expr_js, &expr_js, &fld.ty) {
+                    out.push(chk);
+                }
+            }
         }
     }
     out
@@ -66,7 +106,7 @@ pub(crate) fn emit_python_requires(checked: &CheckedProgram, f: &Function) -> (V
         if let Some(cond) = fmt_py_expr(checked, req, &mut dm) {
             uses_dm |= dm;
             let msg = cond.replace('\\', "\\\\").replace('"', "\\\"");
-            out.push(format!("if not ({}): raise ValueError(\"Fang precondition violated: {}\")", cond, msg));
+            out.push(format!("if not ({}): raise _fang_ValueError(\"Fang precondition violated: {}\")", cond, msg));
         } else {
             skipped += 1;
         }
@@ -129,7 +169,7 @@ fn fmt_py_expr(checked: &CheckedProgram, expr: &Expr, uses_dm: &mut bool) -> Opt
         ExprKind::FloatLit(s) => Some(s.clone()),
         ExprKind::BoolLit(b) => Some(if *b { "True".into() } else { "False".into() }),
         ExprKind::Var(name) => Some(name.clone()),
-        ExprKind::Len(inner) => Some(format!("len({})", fmt_py_expr(checked, inner, uses_dm)?)),
+        ExprKind::Len(inner) => Some(format!("_fang_len({})", fmt_py_expr(checked, inner, uses_dm)?)),
         ExprKind::FieldAccess { base, field } => {
             Some(format!("{}.{}", fmt_py_expr(checked, base, uses_dm)?, field))
         }
@@ -189,7 +229,7 @@ fn fmt_js_expr(checked: &CheckedProgram, expr: &Expr, uses_dm: &mut bool) -> Opt
 
 fn fmt_js_expr_mode(checked: &CheckedProgram, expr: &Expr, as_big: bool, uses_dm: &mut bool) -> Option<String> {
     match &expr.kind {
-        ExprKind::IntLit(n) => Some(if as_big { format!("BigInt({})", n) } else { n.to_string() }),
+        ExprKind::IntLit(n) => Some(if as_big { format!("{}n", n) } else { n.to_string() }),
         ExprKind::FloatLit(s) => Some(s.clone()),
         ExprKind::BoolLit(b) => Some(if *b { "true".into() } else { "false".into() }),
         ExprKind::Var(name) => {
@@ -248,11 +288,44 @@ fn fmt_js_expr_mode(checked: &CheckedProgram, expr: &Expr, as_big: bool, uses_dm
                 BinOp::And => format!("({} && {})", l, r),
                 BinOp::Or => format!("({} || {})", l, r),
                 BinOp::Implies => format!("((!({})) || ({}))", l, r),
-                BinOp::BitAnd => format!("({} & {})", l, r),
-                BinOp::BitOr => format!("({} | {})", l, r),
-                BinOp::BitXor => format!("({} ^ {})", l, r),
-                BinOp::Shl => format!("({} << {})", l, r),
-                BinOp::Shr => format!("({} >> {})", l, r),
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl => {
+                    let sym = match op {
+                        BinOp::BitAnd => "&",
+                        BinOp::BitOr => "|",
+                        BinOp::BitXor => "^",
+                        BinOp::Shl => "<<",
+                        _ => unreachable!(),
+                    };
+                    let raw = format!("({} {} {})", l, sym, r);
+                    let res_ty = checked.expr_type(expr);
+                    if op_big {
+                        if matches!(op, BinOp::Shl) {
+                            if matches!(res_ty, Type::U64) {
+                                format!("BigInt.asUintN(64, {})", raw)
+                            } else {
+                                format!("BigInt.asIntN(64, {})", raw)
+                            }
+                        } else {
+                            raw
+                        }
+                    } else {
+                        match res_ty {
+                            Type::U32 | Type::Usize => format!("({} >>> 0)", raw),
+                            Type::U8 => format!("({} & 0xff)", raw),
+                            Type::U16 => format!("({} & 0xffff)", raw),
+                            Type::I16 => format!("(({} << 16) >> 16)", raw),
+                            _ => raw,
+                        }
+                    }
+                }
+                BinOp::Shr => {
+                    let res_ty = checked.expr_type(expr);
+                    if !op_big && res_ty.is_unsigned() {
+                        format!("({} >>> {})", l, r)
+                    } else {
+                        format!("({} >> {})", l, r)
+                    }
+                }
             };
             Some(s)
         }

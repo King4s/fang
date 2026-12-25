@@ -70,7 +70,7 @@ jobs:
         env:
           FANG_REQUIRE_Z3: "1"
           RUSTFLAGS: "-D warnings"
-        run: cargo test --test float_soundness --test raport2_soundness --test adversarial_soundness --test report3_soundness --test report4_soundness
+        run: cargo test --test float_soundness --test raport2_soundness --test adversarial_soundness --test report3_soundness --test report4_soundness --test report5_soundness
       - name: Build release binary
         env:
           RUSTFLAGS: "-D warnings"
