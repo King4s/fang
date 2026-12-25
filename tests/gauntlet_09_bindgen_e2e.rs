@@ -219,8 +219,14 @@ fn main() {
     let py_src = fs::read_to_string(py_path).unwrap();
     assert!(py_src.contains("def safe_add_i64(a, b):"));
     assert!(py_src.contains("ctypes.c_double"));
-    if Command::new("python").arg("--version").output().is_ok() {
-        let py_check = Command::new("python")
+    if let Some(py) = ["python3", "python"].iter().copied().find(|p| {
+        Command::new(p)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }) {
+        let py_check = Command::new(py)
             .args([
                 "-c",
                 &format!(

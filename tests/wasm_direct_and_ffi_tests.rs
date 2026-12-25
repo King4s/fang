@@ -135,7 +135,18 @@ print("PY_OK")
 "#,
     )
     .unwrap();
-    let py_out = Command::new("python")
+    let py = ["python3", "python"]
+        .iter()
+        .copied()
+        .find(|p| {
+            Command::new(p)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        })
+        .expect("python3 or python not found on PATH");
+    let py_out = Command::new(py)
         .arg(&py_test)
         .output()
         .expect("run python");

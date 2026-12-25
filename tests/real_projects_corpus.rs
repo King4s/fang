@@ -557,8 +557,14 @@ fn test_tobii_core() {
     // 4. Python ctypes DLL executes real `&[u8]` byte-slice function with `b"..."` and empty `b""`
     let py_dir = base_dir.join("python");
     let _py_files = generate_bindings(&checked, fake_in, "python", &py_dir).unwrap();
-    if Command::new("python").arg("--version").output().is_ok() {
-        let py_out = Command::new("python")
+    if let Some(py) = ["python3", "python"].iter().copied().find(|p| {
+        Command::new(p)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }) {
+        let py_out = Command::new(py)
             .args([
                 "-c",
                 &format!(
