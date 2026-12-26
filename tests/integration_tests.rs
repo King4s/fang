@@ -244,6 +244,15 @@ fn native_windows_exe_build_and_run() {
 
 #[test]
 fn wasm32_cross_compile_produces_valid_module() {
+    if !fang::backend::detect_installed_targets()
+        .iter()
+        .any(|t| t == "wasm32-unknown-unknown")
+    {
+        if std::env::var_os("CI").is_some() || std::env::var_os("FANG_REQUIRE_Z3").is_some() {
+            panic!("wasm32-unknown-unknown target must be installed in CI");
+        }
+        return;
+    }
     let src = read_example("clamp.fg");
     let checked = check_source(&src).unwrap();
     let report = verify_program(&checked, SolverMode::Builtin);

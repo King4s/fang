@@ -1,199 +1,50 @@
 use std::collections::{HashMap, HashSet};
 use crate::ast::{BinOp, Expr, ExprKind, Type, UnOp};
 use crate::backend_c::CEmitter;
-
-pub fn c_type(ty: &Type) -> &'static str {
-    match ty {
-        Type::I64 => "int64_t",
-        Type::U64 => "uint64_t",
-        Type::I32 => "int32_t",
-        Type::U32 => "uint32_t",
-        Type::I16 => "int16_t",
-        Type::U16 => "uint16_t",
-        Type::U8 => "uint8_t",
-        Type::Usize => "size_t",
-        Type::F64 => "double",
-        Type::Bool => "bool",
-        Type::Str | Type::String => "const char*",
-        Type::Unit => "void",
-        _ => "int64_t",
-    }
-}
-
-pub(crate) fn fmt_int_lit_c(n: i128, ty: &Type) -> String {
-    if matches!(ty, Type::U64 | Type::Usize) || n > i64::MAX as i128 {
-        format!("{}ULL", n)
-    } else if *ty == Type::U32 {
-        format!("{}U", n)
-    } else {
-        format!("{}LL", n)
-    }
-}
-
-pub(crate) fn fmt_unop_c(op: &UnOp, inner: &Expr, val_s: &str, res_ty: &Type) -> String {
-    match op {
-        UnOp::Not => format!("(!({}))", val_s),
-        UnOp::Neg => {
-            if let ExprKind::IntLit(n) = inner.kind {
-                match (res_ty, n) {
-                    (Type::I64, 9223372036854775808) => return "INT64_MIN".into(),
-                    (Type::I32, 2147483648) => return "INT32_MIN".into(),
-                    (Type::I16, 32768) => return "INT16_MIN".into(),
-                    _ => {}
-                }
-            }
-            if res_ty.is_int() {
-                let ct = c_type(res_ty);
-                format!("(({ct})(-(({ct})({v}))))", ct = ct, v = val_s)
-            } else {
-                format!("(-({}))", val_s)
-            }
-        }
-    }
-}
-
-pub(crate) fn fmt_binop_c(
-    op: &BinOp,
-    l: &str,
-    r: &str,
-    lhs_ty: &Type,
-    res_ty: &Type,
-) -> String {
-    if *op == BinOp::Implies {
-        return format!("((!({})) || ({}))", l, r);
-    }
-    if *op == BinOp::Mod && *lhs_ty == Type::F64 {
-        return format!("fmod({}, {})", l, r);
-    }
-    match op {
-        BinOp::Shl => match res_ty {
-            Type::U8 => format!("((uint8_t)(((unsigned int)(uint8_t)({l})) << ({r})))"),
-            Type::U16 => format!("((uint16_t)(((unsigned int)(uint16_t)({l})) << ({r})))"),
-            Type::I16 => format!("((int16_t)(((unsigned int)(uint16_t)({l})) << ({r})))"),
-            Type::U32 => format!("(((uint32_t)({l})) << ({r}))"),
-            Type::I32 => format!("((int32_t)(((uint32_t)({l})) << ({r})))"),
-            Type::U64 => format!("(((uint64_t)({l})) << ({r}))"),
-            Type::I64 => format!("((int64_t)(((uint64_t)({l})) << ({r})))"),
-            Type::Usize => format!("(((size_t)({l})) << ({r}))"),
-            _ => format!("(({l}) << ({r}))"),
-        },
-        BinOp::Shr => {
-            if res_ty.is_int() {
-                let ct = c_type(res_ty);
-                format!("(({ct})((({ct})({l})) >> ({r})))", ct = ct, l = l, r = r)
-            } else {
-                format!("(({l}) >> ({r}))")
-            }
-        }
-        BinOp::Add
-        | BinOp::Sub
-        | BinOp::Mul
-        | BinOp::Div
-        | BinOp::Mod
-        | BinOp::BitAnd
-        | BinOp::BitOr
-        | BinOp::BitXor => {
-            if res_ty.is_int() {
-                let ct = c_type(res_ty);
-                format!(
-                    "(({ct})((({ct})({l})) {op} (({ct})({r}))))",
-                    ct = ct,
-                    l = l,
-                    op = op,
-                    r = r
-                )
-            } else {
-                format!("(({l}) {op} ({r}))")
-            }
-        }
-        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            if lhs_ty.is_int() {
-                let lct = c_type(lhs_ty);
-                format!(
-                    "((({lct})({l})) {op} (({lct})({r})))",
-                    lct = lct,
-                    l = l,
-                    op = op,
-                    r = r
-                )
-            } else {
-                format!("(({l}) {op} ({r}))")
-            }
-        }
-        BinOp::And => format!("(({l}) && ({r}))"),
-        BinOp::Or => format!("(({l}) || ({r}))"),
-        BinOp::Implies => unreachable!(),
-    }
-}
-
-pub(crate) fn expr_may_have_effects(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::If { .. }
-        | ExprKind::Match { .. }
-        | ExprKind::Call { .. }
-        | ExprKind::MethodCall { .. }
-        | ExprKind::Try(_) => true,
-        ExprKind::IntLit(_)
-        | ExprKind::FloatLit(_)
-        | ExprKind::BoolLit(_)
-        | ExprKind::StrLit(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::Var(_)
-        | ExprKind::Result => false,
-        ExprKind::Unary(_, a)
-        | ExprKind::Len(a)
-        | ExprKind::Ref { expr: a, .. }
-        | ExprKind::Cast { expr: a, .. }
-        | ExprKind::FieldAccess { base: a, .. } => expr_may_have_effects(a),
-        ExprKind::Binary(_, a, b) | ExprKind::Index { base: a, index: b } => {
-            expr_may_have_effects(a) || expr_may_have_effects(b)
-        }
-        ExprKind::ArrayLit(es) => es.iter().any(expr_may_have_effects),
-        ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_may_have_effects(e)),
-        ExprKind::EnumLit { payload, .. } => payload.as_deref().is_some_and(expr_may_have_effects),
-        ExprKind::Forall { lo, hi, body, .. } => {
-            expr_may_have_effects(lo) || expr_may_have_effects(hi) || expr_may_have_effects(body)
-        }
-    }
-}
-
-pub(crate) fn is_c_reserved_or_stdlib(name: &str) -> bool {
-    matches!(
-        name,
-        "auto" | "break" | "case" | "char" | "const" | "continue" | "default" | "do" | "double"
-        | "else" | "enum" | "extern" | "float" | "for" | "goto" | "if" | "inline" | "int" | "long"
-        | "register" | "restrict" | "return" | "short" | "signed" | "sizeof" | "static" | "struct"
-        | "switch" | "typedef" | "union" | "unsigned" | "void" | "volatile" | "while" | "bool"
-        | "true" | "false" | "NULL" | "EOF" | "_Bool" | "_Complex" | "_Generic" | "_Static_assert"
-        | "_Alignas" | "_Alignof" | "_Atomic" | "_Imaginary" | "_Noreturn" | "_Thread_local"
-        | "abs" | "labs" | "llabs" | "div" | "ldiv" | "exit" | "abort" | "free" | "malloc"
-        | "calloc" | "realloc" | "atoi" | "atol" | "atof" | "rand" | "srand" | "system" | "getenv"
-        | "qsort" | "bsearch" | "printf" | "fprintf" | "sprintf" | "snprintf" | "puts" | "getchar"
-        | "putchar" | "fopen" | "fclose" | "remove" | "rename" | "memcpy" | "memmove" | "memset"
-        | "memcmp" | "strlen" | "strcmp" | "strcpy" | "strncpy" | "sqrt" | "fmod" | "sin" | "cos"
-        | "tan" | "asin" | "acos" | "atan" | "atan2" | "exp" | "log" | "log10" | "pow" | "ceil"
-        | "floor" | "fabs" | "round" | "trunc" | "isnan" | "isinf" | "min" | "max" | "index"
-        | "rindex" | "time" | "clock" | "link" | "unlink" | "read" | "write" | "open" | "close"
-    )
-}
-
-pub(crate) fn fmt_val_eq_c(ty: &Type, a: &str, b: &str) -> String {
-    match ty {
-        Type::Struct(name) | Type::Enum(name) => format!("__fang_eq_{}({}, {})", name, a, b),
-        _ => format!("(({}) == ({}))", a, b),
-    }
-}
+use crate::backend_c_helpers::{c_type, expr_may_have_effects, fmt_binop_c, fmt_int_lit_c, fmt_unop_c};
 
 impl<'a> CEmitter<'a> {
     pub(crate) fn c_fn_name(&self, name: &str) -> String {
         if name == "main" {
             return "main".into();
         }
-        let is_pub = self.checked.fn_map.get(name).is_some_and(|f| f.is_pub);
-        if is_pub && (self.skip_main || !is_c_reserved_or_stdlib(name)) {
+        if self.skip_main && self.exported_fns.contains(name) {
             name.to_string()
         } else {
             format!("__fang_fn_{}", name)
+        }
+    }
+
+    pub(crate) fn c_type_name(&self, name: &str) -> String {
+        if self.skip_main && self.exported_structs.contains(name) {
+            name.to_string()
+        } else {
+            format!("__fang_ty_{}", name)
+        }
+    }
+
+    pub(crate) fn c_field_name(&self, struct_name: &str, field: &str) -> String {
+        if self.skip_main && self.exported_structs.contains(struct_name) {
+            field.to_string()
+        } else {
+            format!("__fang_f_{}", field)
+        }
+    }
+
+    pub(crate) fn c_variant_field(&self, variant: &str) -> String {
+        format!("__fang_u_{}", variant)
+    }
+
+    pub(crate) fn c_const_name(&self, name: &str) -> String {
+        format!("__fang_c_{}", name)
+    }
+
+    pub(crate) fn fmt_val_eq_c(&self, ty: &Type, a: &str, b: &str) -> String {
+        match ty {
+            Type::Struct(name) | Type::Enum(name) => {
+                format!("__fang_eq_{}({}, {})", self.c_type_name(name), a, b)
+            }
+            _ => format!("(({}) == ({}))", a, b),
         }
     }
 
@@ -254,21 +105,24 @@ impl<'a> CEmitter<'a> {
             else if let Some(e) = e_map.get(name) { self.emit_enum(e); }
         }
         for name in &order {
+            let cname = self.c_type_name(name);
             self.line(&format!(
                 "#if defined(__GNUC__) || defined(__clang__)\n__attribute__((unused))\n#endif\nstatic inline bool __fang_eq_{n}({n} a, {n} b) {{",
-                n = name
+                n = cname
             ));
             self.indent += 1;
             self.line("(void)a; (void)b;");
             if let Some(s) = s_map.get(name) {
                 for f in &s.fields {
-                    let fa = format!("a.{}", f.name);
-                    let fb = format!("b.{}", f.name);
+                    let cf = self.c_field_name(name, &f.name);
+                    let fa = format!("a.{}", cf);
+                    let fb = format!("b.{}", cf);
                     if let Type::Array(elem, len) = &f.ty {
-                        let eq = fmt_val_eq_c(elem, &format!("{}[__i]", fa), &format!("{}[__i]", fb));
+                        let eq = self.fmt_val_eq_c(elem, &format!("{}[__i]", fa), &format!("{}[__i]", fb));
                         self.line(&format!("for (size_t __i = 0; __i < {len}ULL; __i++) {{ if (!({eq})) return false; }}"));
                     } else {
-                        self.line(&format!("if (!({})) return false;", fmt_val_eq_c(&f.ty, &fa, &fb)));
+                        let eq = self.fmt_val_eq_c(&f.ty, &fa, &fb);
+                        self.line(&format!("if (!({eq})) return false;"));
                     }
                 }
                 self.line("return true;");
@@ -276,15 +130,17 @@ impl<'a> CEmitter<'a> {
                 self.line("if (a.tag != b.tag) return false;");
                 for (tag, v) in e.variants.iter().enumerate() {
                     if let Some(pty) = &v.payload {
-                        let va = format!("a.data.{}", v.name);
-                        let vb = format!("b.data.{}", v.name);
+                        let cv = self.c_variant_field(&v.name);
+                        let va = format!("a.data.{}", cv);
+                        let vb = format!("b.data.{}", cv);
                         self.line(&format!("if (a.tag == {}) {{", tag));
                         self.indent += 1;
                         if let Type::Array(elem, len) = pty {
-                            let eq = fmt_val_eq_c(elem, &format!("{}[__i]", va), &format!("{}[__i]", vb));
+                            let eq = self.fmt_val_eq_c(elem, &format!("{}[__i]", va), &format!("{}[__i]", vb));
                             self.line(&format!("for (size_t __i = 0; __i < {len}ULL; __i++) {{ if (!({eq})) return false; }}"));
                         } else {
-                            self.line(&format!("if (!({})) return false;", fmt_val_eq_c(pty, &va, &vb)));
+                            let eq = self.fmt_val_eq_c(pty, &va, &vb);
+                            self.line(&format!("if (!({eq})) return false;"));
                         }
                         self.indent -= 1;
                         self.line("}");
@@ -304,7 +160,7 @@ impl<'a> CEmitter<'a> {
                 for (i, e) in es.iter().enumerate() {
                     let s = self.eval_expr(e);
                     let later_fx = es[i + 1..].iter().any(expr_may_have_effects);
-                    if later_fx {
+                    if expr_may_have_effects(e) || later_fx {
                         let ty = self.checked.expr_type(e).clone();
                         out.push(self.materialize(s, &ty));
                     } else {
@@ -352,6 +208,22 @@ impl<'a> CEmitter<'a> {
             ExprKind::Ref { expr: inner, .. } => self.eval_expr(inner),
             ExprKind::Unary(op, inner) => {
                 let v = self.eval_expr(inner);
+                if self.runtime_checks
+                    && *op == UnOp::Neg
+                    && matches!(ty, Type::I64 | Type::I32 | Type::I16)
+                {
+                    let is_min_lit = matches!(
+                        (&ty, &inner.kind),
+                        (Type::I64, ExprKind::IntLit(9223372036854775808))
+                            | (Type::I32, ExprKind::IntLit(2147483648))
+                            | (Type::I16, ExprKind::IntLit(32768))
+                    );
+                    if !is_min_lit {
+                        let v_tmp = self.materialize(v, &ty);
+                        self.emit_checked_int_neg(&v_tmp, &ty);
+                        return fmt_unop_c(op, inner, &v_tmp, &ty);
+                    }
+                }
                 fmt_unop_c(op, inner, &v, &ty)
             }
             ExprKind::Binary(op, a, b) => self.eval_binary(op, a, b, &ty),
@@ -379,6 +251,7 @@ impl<'a> CEmitter<'a> {
             }
             ExprKind::Call { callee, args } => self.eval_call(callee, args),
             ExprKind::StructLit { name, fields } => {
+                let c_sname = self.c_type_name(name);
                 let mut vals = Vec::with_capacity(fields.len());
                 let mut has_arr = false;
                 for (i, (k, e)) in fields.iter().enumerate() {
@@ -388,20 +261,25 @@ impl<'a> CEmitter<'a> {
                     }
                     let s = self.eval_expr(e);
                     let later_fx = fields[i + 1..].iter().any(|(_, x)| expr_may_have_effects(x));
-                    let v = if later_fx { self.materialize(s, &fty) } else { s };
-                    vals.push((k, v, fty));
+                    let v = if expr_may_have_effects(e) || later_fx {
+                        self.materialize(s, &fty)
+                    } else {
+                        s
+                    };
+                    let cf = self.c_field_name(name, k);
+                    vals.push((cf, v, fty));
                 }
                 if has_arr {
                     let tmp = self.fresh_tmp();
-                    self.line(&format!("{} {}; memset(&{}, 0, sizeof({}));", name, tmp, tmp, tmp));
-                    for (k, v, fty) in vals {
-                        let dst = format!("{}.{}", tmp, k);
+                    self.line(&format!("{} {}; memset(&{}, 0, sizeof({}));", c_sname, tmp, tmp, tmp));
+                    for (cf, v, fty) in vals {
+                        let dst = format!("{}.{}", tmp, cf);
                         self.emit_assign_val(&dst, &v, &fty);
                     }
                     tmp
                 } else {
-                    let inits: Vec<String> = vals.iter().map(|(k, v, _)| format!(".{} = {}", k, v)).collect();
-                    format!("(({}){{ {} }})", name, inits.join(", "))
+                    let inits: Vec<String> = vals.iter().map(|(cf, v, _)| format!(".{} = {}", cf, v)).collect();
+                    format!("(({}){{ {} }})", c_sname, inits.join(", "))
                 }
             }
             ExprKind::Index { base, index } => {
@@ -412,7 +290,7 @@ impl<'a> CEmitter<'a> {
                     Type::Slice(_) | Type::MutSlice(_) => Some(self.lookup_slice_len(&b_s)),
                     _ => None,
                 };
-                let b = if expr_may_have_effects(index) {
+                let b = if expr_may_have_effects(base) || expr_may_have_effects(index) {
                     self.materialize(b_s, &bty)
                 } else {
                     b_s
@@ -434,11 +312,20 @@ impl<'a> CEmitter<'a> {
             ExprKind::MethodCall { receiver, method, .. } if method == "len" => {
                 self.eval_len(receiver)
             }
-            ExprKind::FieldAccess { base, field } => format!("({}).{}", self.eval_expr(base), field),
+            ExprKind::FieldAccess { base, field } => {
+                let bty = self.checked.expr_type(base).clone();
+                let cf = match bty {
+                    Type::Struct(sname) => self.c_field_name(&sname, field),
+                    _ => format!("__fang_f_{}", field),
+                };
+                format!("({}).{}", self.eval_expr(base), cf)
+            }
             ExprKind::Cast { expr: inner, ty: target } => {
                 format!("(({})({}))", c_type(target), self.eval_expr(inner))
             }
             ExprKind::EnumLit { enum_name, variant, payload, .. } => {
+                let c_ename = self.c_type_name(enum_name);
+                let cv = self.c_variant_field(variant);
                 let tag = self
                     .checked
                     .enum_map
@@ -451,15 +338,15 @@ impl<'a> CEmitter<'a> {
                         let pv = self.eval_expr(p);
                         if matches!(pty, Type::Array(_, _)) {
                             let tmp = self.fresh_tmp();
-                            self.line(&format!("{} {}; memset(&{}, 0, sizeof({}));", enum_name, tmp, tmp, tmp));
+                            self.line(&format!("{} {}; memset(&{}, 0, sizeof({}));", c_ename, tmp, tmp, tmp));
                             self.line(&format!("{}.tag = {};", tmp, tag));
-                            self.line(&format!("memcpy({}.data.{}, {}, sizeof({}.data.{}));", tmp, variant, pv, tmp, variant));
+                            self.line(&format!("memcpy({}.data.{}, {}, sizeof({}.data.{}));", tmp, cv, pv, tmp, cv));
                             tmp
                         } else {
-                            format!("(({}){{ .tag = {}, .data = {{ .{} = {} }} }})", enum_name, tag, variant, pv)
+                            format!("(({}){{ .tag = {}, .data = {{ .{} = {} }} }})", c_ename, tag, cv, pv)
                         }
                     }
-                    None => format!("(({}){{ .tag = {} }})", enum_name, tag),
+                    None => format!("(({}){{ .tag = {} }})", c_ename, tag),
                 }
             }
             ExprKind::ArrayLit(_) | ExprKind::ByteStr(_) => {
@@ -529,13 +416,18 @@ impl<'a> CEmitter<'a> {
         }
         let lhs_ty = self.checked.expr_type(a).clone();
         let l_raw = self.eval_expr(a);
-        let l = if expr_may_have_effects(b) {
+        let l = if expr_may_have_effects(a) || expr_may_have_effects(b) {
             self.materialize(l_raw, &lhs_ty)
         } else {
             l_raw
         };
         let r_raw = self.eval_expr(b);
         if self.runtime_checks && lhs_ty.is_int() {
+            if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                let l_tmp = self.materialize(l, &lhs_ty);
+                let r_tmp = self.materialize(r_raw, self.checked.expr_type(b));
+                return self.emit_checked_int_binop(op, &l_tmp, &r_tmp, &lhs_ty, res_ty);
+            }
             if matches!(op, BinOp::Div | BinOp::Mod) {
                 let l_tmp = self.materialize(l, &lhs_ty);
                 let r_tmp = self.materialize(r_raw, self.checked.expr_type(b));
@@ -556,15 +448,21 @@ impl<'a> CEmitter<'a> {
         if matches!(op, BinOp::Eq | BinOp::Ne) {
             match &lhs_ty {
                 Type::Struct(name) | Type::Enum(name) => {
-                    let eq = format!("__fang_eq_{}({}, {})", name, l, r);
+                    let eq = format!("__fang_eq_{}({}, {})", self.c_type_name(name), l, r);
                     return if *op == BinOp::Eq { eq } else { format!("(!({}))", eq) };
                 }
                 Type::Array(elem, n) => {
+                    let r_use = if expr_may_have_effects(b) {
+                        let rty = self.checked.expr_type(b).clone();
+                        self.materialize(r, &rty)
+                    } else {
+                        r
+                    };
                     let tmp = self.fresh_tmp();
                     let idx = self.fresh_tmp();
                     let eq_init = if *op == BinOp::Eq { "true" } else { "false" };
                     let eq_hit = if *op == BinOp::Eq { "false" } else { "true" };
-                    let elem_eq = fmt_val_eq_c(elem, &format!("({})[{idx}]", l), &format!("({})[{idx}]", r));
+                    let elem_eq = self.fmt_val_eq_c(elem, &format!("({})[{idx}]", l), &format!("({})[{idx}]", r_use));
                     self.line(&format!("bool {} = {};", tmp, eq_init));
                     self.line(&format!("for (size_t {i} = 0; {i} < {n}ULL; {i}++) {{", i = idx, n = n));
                     self.indent += 1;
@@ -617,13 +515,14 @@ impl<'a> CEmitter<'a> {
         if callee == "assert_eq" && args.len() == 2 {
             let lty = self.checked.expr_type(&args[0]).clone();
             let lv_raw = self.eval_expr(&args[0]);
-            let lv = if expr_may_have_effects(&args[1]) {
+            let lv = if expr_may_have_effects(&args[0]) || expr_may_have_effects(&args[1]) {
                 self.materialize(lv_raw, &lty)
             } else {
                 lv_raw
             };
             let rv = self.eval_expr(&args[1]);
-            self.line(&format!("if (!({})) abort();", fmt_val_eq_c(&lty, &lv, &rv)));
+            let eq = self.fmt_val_eq_c(&lty, &lv, &rv);
+            self.line(&format!("if (!({})) abort();", eq));
             return "((void)0)".into();
         }
         if matches!(
@@ -649,7 +548,7 @@ impl<'a> CEmitter<'a> {
                 c_args.push(len);
             } else {
                 let s = self.eval_expr(a);
-                if later_fx {
+                if expr_may_have_effects(a) || later_fx {
                     let aty = self.checked.expr_type(a).clone();
                     c_args.push(self.materialize(s, &aty));
                 } else {
@@ -667,7 +566,7 @@ impl<'a> CEmitter<'a> {
             ExprKind::FloatLit(s) => s.clone(),
             ExprKind::BoolLit(b) => b.to_string(),
             ExprKind::StrLit(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
-            ExprKind::Var(n) => n.clone(),
+            ExprKind::Var(n) => self.c_const_name(n),
             ExprKind::Unary(op, a) => {
                 let v = self.fmt_const_expr(a);
                 fmt_unop_c(op, a, &v, &ty)

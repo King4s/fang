@@ -5,6 +5,7 @@ use std::process::Command;
 use crate::ast::{CheckedProgram, Function, Type};
 use crate::backend::{Backend, CodegenOptions, RustNativeBackend};
 use crate::backend_c::{c_type, CBackend};
+use crate::backend_c_helpers::{is_c_keyword_or_macro, is_c_reserved_or_stdlib};
 use crate::backend_wasm::{is_ffi_flat_struct, is_wasm_supported_type};
 use crate::bindgen_wasm::{emit_js_wasm_bindings, emit_ts_wasm_bindings};
 
@@ -99,6 +100,32 @@ fn emit_c_bindings(
     out_dir: &Path,
     exports: &[&Function],
 ) -> Result<Vec<PathBuf>, String> {
+    let flat_structs = collect_flat_structs(checked, exports);
+    for f in exports {
+        if is_c_reserved_or_stdlib(&f.name) {
+            return Err(format!(
+                "cannot export pub fn '{}' in C bindings: name collides with a C keyword, macro, type, or stdlib symbol",
+                f.name
+            ));
+        }
+    }
+    for st in &flat_structs {
+        if is_c_reserved_or_stdlib(&st.name) {
+            return Err(format!(
+                "cannot export struct '{}' in C bindings: name collides with a C keyword, macro, type, or stdlib symbol",
+                st.name
+            ));
+        }
+        for fld in &st.fields {
+            if is_c_keyword_or_macro(&fld.name) {
+                return Err(format!(
+                    "cannot export field '{}.{}' in C bindings: name collides with a C keyword, macro, or standard type",
+                    st.name, fld.name
+                ));
+            }
+        }
+    }
+
     let h_path = out_dir.join(format!("{}.h", stem));
     let c_path = out_dir.join(format!("{}.c", stem));
     let guard = format!("FANG_{}_H", stem.to_uppercase());
@@ -109,7 +136,7 @@ fn emit_c_bindings(
          #ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n",
         g = guard
     );
-    for st in collect_flat_structs(checked, exports) {
+    for st in &flat_structs {
         hdr.push_str("typedef struct {\n");
         for fld in &st.fields {
             hdr.push_str(&format!("    {} {};\n", c_type(&fld.ty), fld.name));
@@ -119,11 +146,16 @@ fn emit_c_bindings(
     for f in exports {
         let mut params: Vec<String> = Vec::new();
         for p in &f.params {
-            if p.ty.is_byte_slice() {
-                params.push(format!("const uint8_t* {}", p.name));
-                params.push(format!("size_t {}_len", p.name));
+            let pname = if is_c_keyword_or_macro(&p.name) {
+                format!("fang_p_{}", p.name)
             } else {
-                params.push(format!("{} {}", c_type(&p.ty), p.name));
+                p.name.clone()
+            };
+            if p.ty.is_byte_slice() {
+                params.push(format!("const uint8_t* {}", pname));
+                params.push(format!("size_t {}_len", pname));
+            } else {
+                params.push(format!("{} {}", c_type(&p.ty), pname));
             }
         }
         let plist = if params.is_empty() { "void".into() } else { params.join(", ") };
@@ -131,7 +163,9 @@ fn emit_c_bindings(
     }
     hdr.push_str("\n#ifdef __cplusplus\n}\n#endif\n#endif\n");
 
-    let c_src = CBackend::try_emit_source(checked, true)?;
+    let exported_fns = exports.iter().map(|f| f.name.clone()).collect();
+    let exported_structs = flat_structs.iter().map(|s| s.name.clone()).collect();
+    let c_src = CBackend::try_emit_bindgen_source(checked, exported_fns, exported_structs)?;
     fs::write(&h_path, hdr).map_err(|e| e.to_string())?;
     fs::write(&c_path, c_src).map_err(|e| e.to_string())?;
     Ok(vec![h_path, c_path])

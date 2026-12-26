@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::process::Command;
 
@@ -7,7 +7,7 @@ use crate::ast::{
     StructDef, Type,
 };
 use crate::backend::{Backend, BuildArtifact, CodegenOptions};
-pub use crate::backend_c_expr::c_type;
+pub use crate::backend_c_helpers::c_type;
 
 /// Portable C11 backend (no `rustc` required to compile the emitted `.c` file).
 pub struct CBackend;
@@ -19,13 +19,34 @@ impl CBackend {
         Self::try_emit_source_checked(checked, skip_main, false)
     }
 
-    /// Emit C11 source with optional `--unproved` runtime bounds/div-zero/shift/sqrt checks.
+    /// Emit C11 source with optional `--unproved` runtime bounds/div-zero/shift/sqrt/overflow checks.
     pub fn try_emit_source_checked(
         checked: &CheckedProgram,
         skip_main: bool,
         runtime_checks: bool,
     ) -> Result<String, String> {
-        let mut e = CEmitter::new(checked, skip_main, runtime_checks);
+        let mut e = CEmitter::new(
+            checked,
+            skip_main,
+            runtime_checks,
+            HashSet::new(),
+            HashSet::new(),
+        );
+        e.emit_program();
+        if !e.errors.is_empty() {
+            e.errors.dedup();
+            return Err(format!("C11 backend unsupported constructs: {}", e.errors.join("; ")));
+        }
+        Ok(e.out)
+    }
+
+    /// Emit C11 source for `bindgen --lang c`, keeping only validated exported API names unprefixed.
+    pub fn try_emit_bindgen_source(
+        checked: &CheckedProgram,
+        exported_fns: HashSet<String>,
+        exported_structs: HashSet<String>,
+    ) -> Result<String, String> {
+        let mut e = CEmitter::new(checked, true, false, exported_fns, exported_structs);
         e.emit_program();
         if !e.errors.is_empty() {
             e.errors.dedup();
@@ -41,7 +62,13 @@ impl Backend for CBackend {
     }
 
     fn emit_source(&self, checked: &CheckedProgram, opts: &CodegenOptions) -> String {
-        let mut e = CEmitter::new(checked, false, !opts.verified);
+        let mut e = CEmitter::new(
+            checked,
+            false,
+            !opts.verified,
+            HashSet::new(),
+            HashSet::new(),
+        );
         e.emit_program();
         e.out
     }
@@ -104,22 +131,34 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) indent: usize,
     pub(crate) skip_main: bool,
     pub(crate) runtime_checks: bool,
+    pub(crate) exported_fns: HashSet<String>,
+    pub(crate) exported_structs: HashSet<String>,
     pub(crate) errors: Vec<String>,
     pub(crate) scopes: Vec<HashMap<String, String>>,
+    pub(crate) var_types: Vec<HashMap<String, Type>>,
     pub(crate) slice_lens: HashMap<String, String>,
     pub(crate) next_id: usize,
 }
 
 impl<'a> CEmitter<'a> {
-    pub(crate) fn new(checked: &'a CheckedProgram, skip_main: bool, runtime_checks: bool) -> Self {
+    pub(crate) fn new(
+        checked: &'a CheckedProgram,
+        skip_main: bool,
+        runtime_checks: bool,
+        exported_fns: HashSet<String>,
+        exported_structs: HashSet<String>,
+    ) -> Self {
         Self {
             checked,
             out: String::new(),
             indent: 0,
             skip_main,
             runtime_checks,
+            exported_fns,
+            exported_structs,
             errors: Vec::new(),
             scopes: Vec::new(),
+            var_types: Vec::new(),
             slice_lens: HashMap::new(),
             next_id: 0,
         }
@@ -147,16 +186,30 @@ impl<'a> CEmitter<'a> {
 
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.var_types.push(HashMap::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
+        self.var_types.pop();
     }
 
-    fn bind_var(&mut self, name: &str, c_name: String) {
+    fn bind_var(&mut self, name: &str, c_name: String, ty: Type) {
         if let Some(frame) = self.scopes.last_mut() {
             frame.insert(name.to_string(), c_name);
         }
+        if let Some(tframe) = self.var_types.last_mut() {
+            tframe.insert(name.to_string(), ty);
+        }
+    }
+
+    pub(crate) fn lookup_var_type(&self, name: &str) -> Option<Type> {
+        for frame in self.var_types.iter().rev() {
+            if let Some(t) = frame.get(name) {
+                return Some(t.clone());
+            }
+        }
+        None
     }
 
     pub(crate) fn lookup_var(&self, name: &str) -> String {
@@ -164,6 +217,9 @@ impl<'a> CEmitter<'a> {
             if let Some(cn) = frame.get(name) {
                 return cn.clone();
             }
+        }
+        if self.checked.program.consts.iter().any(|c| c.name == name) {
+            return self.c_const_name(name);
         }
         name.to_string()
     }
@@ -184,23 +240,24 @@ impl<'a> CEmitter<'a> {
         self.out.push('\n');
 
         for c in &self.checked.program.consts {
+            let cname = self.c_const_name(&c.name);
             if let Type::Array(elem, n) = &c.ty {
                 if let ExprKind::ArrayLit(es) = &c.value.kind {
                     let vals: Vec<String> = es.iter().map(|e| self.fmt_const_expr(e)).collect();
                     let ct = self.c_ty(elem);
-                    self.line(&format!("static const {} {}[{}] = {{{}}};", ct, c.name, n, vals.join(", ")));
+                    self.line(&format!("static const {} {}[{}] = {{{}}};", ct, cname, n, vals.join(", ")));
                     continue;
                 }
                 if let ExprKind::ByteStr(bytes) = &c.value.kind {
                     let vals: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
                     let ct = self.c_ty(elem);
-                    self.line(&format!("static const {} {}[{}] = {{{}}};", ct, c.name, n, vals.join(", ")));
+                    self.line(&format!("static const {} {}[{}] = {{{}}};", ct, cname, n, vals.join(", ")));
                     continue;
                 }
             }
             let ct = self.c_ty(&c.ty);
             let cv = self.fmt_const_expr(&c.value);
-            self.line(&format!("static const {} {} = {};", ct, c.name, cv));
+            self.line(&format!("static const {} {} = {};", ct, cname, cv));
         }
         self.emit_sorted_types_and_eq_helpers();
         for f in &self.checked.program.functions {
@@ -232,10 +289,12 @@ impl<'a> CEmitter<'a> {
         self.line("typedef struct {");
         self.indent += 1;
         for fld in &s.fields {
-            self.emit_field_decl(&fld.name, &fld.ty);
+            let cf = self.c_field_name(&s.name, &fld.name);
+            self.emit_field_decl(&cf, &fld.ty);
         }
         self.indent -= 1;
-        self.line(&format!("}} {};\n", s.name));
+        let ct = self.c_type_name(&s.name);
+        self.line(&format!("}} {};\n", ct));
     }
 
     pub(crate) fn emit_enum(&mut self, e: &EnumDef) {
@@ -248,19 +307,21 @@ impl<'a> CEmitter<'a> {
             self.indent += 1;
             for v in &e.variants {
                 if let Some(ty) = &v.payload {
-                    self.emit_field_decl(&v.name, ty);
+                    let cv = self.c_variant_field(&v.name);
+                    self.emit_field_decl(&cv, ty);
                 }
             }
             self.indent -= 1;
             self.line("} data;");
         }
         self.indent -= 1;
-        self.line(&format!("}} {};\n", e.name));
+        let ct = self.c_type_name(&e.name);
+        self.line(&format!("}} {};\n", ct));
     }
 
     pub(crate) fn c_ty(&mut self, ty: &Type) -> String {
         match ty {
-            Type::Struct(name) | Type::Enum(name) => name.clone(),
+            Type::Struct(name) | Type::Enum(name) => self.c_type_name(name),
             Type::Vec(_) => {
                 self.errors.push("Vec<T> is not supported by the C11 backend".into());
                 "void*".into()
@@ -322,6 +383,7 @@ impl<'a> CEmitter<'a> {
 
     fn emit_fn(&mut self, f: &Function) {
         self.scopes.clear();
+        self.var_types.clear();
         self.slice_lens.clear();
         self.push_scope();
         let sig = self.fn_sig(f);
@@ -329,7 +391,7 @@ impl<'a> CEmitter<'a> {
         self.indent += 1;
         for p in &f.params {
             let cp = format!("__fang_p_{}", p.name);
-            self.bind_var(&p.name, cp.clone());
+            self.bind_var(&p.name, cp.clone(), p.ty.clone());
             self.line(&format!("(void){};", cp));
             if matches!(p.ty, Type::Slice(_) | Type::MutSlice(_)) {
                 let cl = format!("__fang_plen_{}", p.name);
@@ -346,98 +408,7 @@ impl<'a> CEmitter<'a> {
         self.pop_scope();
     }
 
-    pub(crate) fn emit_decl_zero(&mut self, name: &str, ty: &Type) {
-        match ty {
-            Type::Array(elem, n) => {
-                let ct = self.c_ty(elem);
-                self.line(&format!("{} {}[{}];", ct, name, n));
-                self.line(&format!("memset({}, 0, sizeof({}));", name, name));
-            }
-            Type::Struct(_) | Type::Enum(_) => {
-                let ct = self.c_ty(ty);
-                self.line(&format!("{} {};", ct, name));
-                self.line(&format!("memset(&{}, 0, sizeof({}));", name, name));
-            }
-            Type::Slice(inner) => {
-                let ct = self.c_ty(inner);
-                self.line(&format!("const {}* {} = NULL;", ct, name));
-                self.line(&format!("size_t {}_len = 0;", name));
-                self.slice_lens.insert(name.to_string(), format!("{}_len", name));
-            }
-            Type::MutSlice(inner) => {
-                let ct = self.c_ty(inner);
-                self.line(&format!("{}* {} = NULL;", ct, name));
-                self.line(&format!("size_t {}_len = 0;", name));
-                self.slice_lens.insert(name.to_string(), format!("{}_len", name));
-            }
-            Type::Unit => {}
-            _ => {
-                let ct = self.c_ty(ty);
-                self.line(&format!("{} {} = 0;", ct, name));
-            }
-        }
-    }
-
-    pub(crate) fn emit_assign_val(&mut self, dst: &str, val_s: &str, ty: &Type) {
-        match ty {
-            Type::Array(_, _) => {
-                self.line(&format!("memcpy({}, {}, sizeof({}));", dst, val_s, dst));
-            }
-            Type::Slice(_) | Type::MutSlice(_) => {
-                let dl = self.lookup_slice_len(dst);
-                let sl = self.lookup_slice_len(val_s);
-                self.line(&format!("{} = {}; {} = {};", dst, val_s, dl, sl));
-            }
-            Type::Unit => {
-                if !val_s.is_empty() && val_s != "((void)0)" {
-                    self.line(&format!("{};", val_s));
-                }
-            }
-            _ => {
-                self.line(&format!("{} = {};", dst, val_s));
-            }
-        }
-    }
-
-    pub(crate) fn materialize(&mut self, val_s: String, ty: &Type) -> String {
-        match ty {
-            Type::Unit => val_s,
-            Type::Array(elem, n) => {
-                let tmp = self.fresh_tmp();
-                let ct = self.c_ty(elem);
-                self.line(&format!("{} {}[{}];", ct, tmp, n));
-                self.line(&format!("memcpy({}, {}, sizeof({}));", tmp, val_s, tmp));
-                self.slice_lens.insert(tmp.clone(), format!("{}ULL", n));
-                tmp
-            }
-            Type::Slice(inner) => {
-                let tmp = self.fresh_tmp();
-                let ct = self.c_ty(inner);
-                self.line(&format!("const {}* {} = {};", ct, tmp, val_s));
-                if let Some(len) = self.slice_lens.get(&val_s).cloned() {
-                    self.slice_lens.insert(tmp.clone(), len);
-                }
-                tmp
-            }
-            Type::MutSlice(inner) => {
-                let tmp = self.fresh_tmp();
-                let ct = self.c_ty(inner);
-                self.line(&format!("{}* {} = {};", ct, tmp, val_s));
-                if let Some(len) = self.slice_lens.get(&val_s).cloned() {
-                    self.slice_lens.insert(tmp.clone(), len);
-                }
-                tmp
-            }
-            _ => {
-                let tmp = self.fresh_tmp();
-                let ct = self.c_ty(ty);
-                self.line(&format!("{} {} = {};", ct, tmp, val_s));
-                tmp
-            }
-        }
-    }
-
-    fn emit_block_into(
+    pub(crate) fn emit_block_into(
         &mut self,
         block: &Block,
         target: Option<(&str, &Type)>,
@@ -563,7 +534,8 @@ impl<'a> CEmitter<'a> {
                             .and_then(|v| v.payload.clone())
                             .unwrap_or(Type::I64);
                         let c_b = self.fresh_var(b);
-                        let src = format!("{}.data.{}", sc_tmp, variant);
+                        let cv = self.c_variant_field(variant);
+                        let src = format!("{}.data.{}", sc_tmp, cv);
                         if let Type::Array(elem, n) = &pty {
                             let ct = self.c_ty(elem);
                             self.line(&format!("{} {}[{}];", ct, c_b, n));
@@ -573,7 +545,7 @@ impl<'a> CEmitter<'a> {
                             self.line(&format!("{} {} = {};", ct, c_b, src));
                         }
                         self.line(&format!("(void){};", c_b));
-                        self.bind_var(b, c_b);
+                        self.bind_var(b, c_b, pty);
                     }
                     self.emit_expr_into(&arm.body, target, return_tail);
                     self.pop_scope();
@@ -610,7 +582,7 @@ impl<'a> CEmitter<'a> {
                         }
                         self.line(&format!("(void){};", c_name));
                         self.slice_lens.insert(c_name.clone(), format!("{}ULL", n));
-                        self.bind_var(name, c_name);
+                        self.bind_var(name, c_name, t);
                     }
                     Type::Slice(inner) => {
                         let (ptr, len) = self.eval_slice_arg(value);
@@ -621,7 +593,7 @@ impl<'a> CEmitter<'a> {
                         self.line(&format!("size_t {} = {};", len_name, len));
                         self.line(&format!("(void){}; (void){};", c_name, len_name));
                         self.slice_lens.insert(c_name.clone(), len_name);
-                        self.bind_var(name, c_name);
+                        self.bind_var(name, c_name, t);
                     }
                     Type::Unit => {
                         let v = self.eval_expr(value);
@@ -635,7 +607,7 @@ impl<'a> CEmitter<'a> {
                         let ct = self.c_ty(&t);
                         self.line(&format!("{} {} = {};", ct, c_name, val_s));
                         self.line(&format!("(void){};", c_name));
-                        self.bind_var(name, c_name);
+                        self.bind_var(name, c_name, t);
                     }
                 }
             }
@@ -666,7 +638,11 @@ impl<'a> CEmitter<'a> {
                 let val_ty = self.checked.expr_type(value).clone();
                 let v_s = self.eval_expr(value);
                 let c_target = self.lookup_var(target);
-                let dst = format!("{}.{}", c_target, field);
+                let c_field = match self.lookup_var_type(target) {
+                    Some(Type::Struct(sname)) => self.c_field_name(&sname, field),
+                    _ => format!("__fang_f_{}", field),
+                };
+                let dst = format!("{}.{}", c_target, c_field);
                 self.emit_assign_val(&dst, &v_s, &val_ty);
             }
             Stmt::For { var, start, end, body, .. } => {
@@ -678,7 +654,7 @@ impl<'a> CEmitter<'a> {
                 let e_tmp = self.materialize(e_expr, &e_ty);
                 self.push_scope();
                 let c_var = self.fresh_var(var);
-                self.bind_var(var, c_var.clone());
+                self.bind_var(var, c_var.clone(), s_ty.clone());
                 let loop_ct = self.c_ty(&s_ty);
                 self.line(&format!(
                     "for ({ct} {v} = ({ct})({s}); {v} < ({ct})({e}); {v}++) {{",

@@ -22,7 +22,7 @@ AUDIT_HISTORY = [
     ("Report 5", 4, "Interpreter break/continue, FFI wrappers, borrow parity (0 false proofs in ~10k trials)", "Fixed (2026.12.25+2315)", "tests/report5_soundness.rs"),
     ("Report 6", 5, "Statement-hoisting C11 backend and 200-program fuzzer", "Fixed (2026.12.25+2330)", "tests/report6_c11_soundness.rs"),
     ("Report 7", 6, "C11 u64 range, %.17g, --unproved checks, naming, ordering, struct/enum eq", "Fixed (2026.12.25+2345)", "tests/report7_c11_soundness.rs"),
-    ("Report 8", 7, "C backend operand evaluation order edge cases", "Open", "-"),
+    ("Report 8", 7, "C11 operand eval order, --unproved integer overflow, full symbol prefixing, bindgen --lang c validation, &'static str fields", "Fixed (2026.12.26+1319)", "tests/report8_c11_soundness.rs"),
 ]
 
 

@@ -364,7 +364,7 @@ pub(crate) fn rust_type(ty: &Type) -> String {
         Type::Usize => "usize".into(),
         Type::F64 => "f64".into(),
         Type::Bool => "bool".into(),
-        Type::Str => "&str".into(),
+        Type::Str => "&'static str".into(),
         Type::String => "String".into(),
         Type::Unit => "()".into(),
         Type::Slice(t) => format!("&[{}]", rust_type(t)),

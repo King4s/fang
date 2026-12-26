@@ -1,6 +1,6 @@
 # Fang Architecture
 
-All **55 Rust modules** in `src/` are kept strictly **<= 750 lines** (current max: `738` lines in `src/backend_c.rs`) with **0 external crate dependencies** in root `Cargo.toml`.
+All **56 Rust modules** in `src/` are kept strictly **<= 750 lines** (current max: `723` lines in `src/cli_cmd.rs`) with **0 external crate dependencies** in root `Cargo.toml`.
 
 ```text
 .fg files + fang.toml + embedded stdlib (stdlib.rs — 13 verified modules)
@@ -33,7 +33,8 @@ All **55 Rust modules** in `src/` are kept strictly **<= 750 lines** (current ma
   -> lsp.rs                                         (headless stdio LSP server)
   -> mcp.rs + mcp_tools.rs                          (stdio MCP server — 13 tools for any AI agent)
   -> backend.rs + backend_expr.rs                   (RustNativeBackend: Windows/Linux/macOS/WASM32)
-  -> backend_c.rs + backend_c_expr.rs               (statement-hoisting portable C11 backend)
+  -> backend_c.rs + backend_c_expr.rs + backend_c_helpers.rs
+                                                    (statement-hoisting C11 backend, overflow checks, symbol prefixing)
   -> backend_wasm.rs + backend_wasm_emit.rs         (direct zero-rustc WebAssembly 1.0 compiler)
   -> bindgen.rs + bindgen_wasm.rs + bindgen_req.rs  (C / TS / JS+WASM / Python / Go / Rust / LLM tool schema)
   -> interp.rs + interp_val.rs                      (checked direct AST interpreter)

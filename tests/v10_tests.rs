@@ -137,7 +137,7 @@ fn c11_backend_and_bindgen_all_languages() {
         },
     );
     assert!(c_src.contains("#include <stdint.h>"));
-    assert!(c_src.contains("int64_t clamp("));
+    assert!(c_src.contains("int64_t __fang_fn_clamp("));
 
     let out_dir = std::env::temp_dir().join(format!("fang_bindgen_{}", std::process::id()));
     let _ = fs::remove_dir_all(&out_dir);
@@ -149,6 +149,10 @@ fn c11_backend_and_bindgen_all_languages() {
             assert!(f.exists(), "missing bindgen artifact {}", f.display());
         }
     }
+    let h_src = fs::read_to_string(out_dir.join("clamp.h")).unwrap();
+    let bc_src = fs::read_to_string(out_dir.join("clamp.c")).unwrap();
+    assert!(h_src.contains("int64_t clamp("), "header:\n{}", h_src);
+    assert!(bc_src.contains("int64_t clamp("), "bindgen c:\n{}", bc_src);
     let _ = fs::remove_dir_all(&out_dir);
 }
 
