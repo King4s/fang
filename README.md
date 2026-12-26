@@ -10,7 +10,7 @@
 
 **Fang** is a **100% headless, zero-GUI, zero-dependency** verified systems language built for **AI agents** across **Windows, Linux, macOS, and WebAssembly**. Inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle), it lets any AI model or pipeline write, auto-repair, formally prove, certify with SHA-256, and export `.fg` modules to **C, TypeScript, JS/WASM, Python, Go, Rust, or LLM tool schemas**.
 
-> **Versioning:** Fang uses date-and-time CalVer (`YYYY.M.D+HHMM`, e.g., `2026.12.23+2043`).
+> **Versioning:** Fang uses date-and-time CalVer (`YYYY.M.D+HHMM`, e.g., `2026.12.25+2345`).
 
 ## Example
 
@@ -56,9 +56,9 @@ Measured by `fang eval` against the locked suite in [`benchmarks/history.jsonl`]
 
 ## Verified Real-World Systems Gauntlet
 
-Every stage below is written in `#[total]` Fang, formally verified with `verify_program`, and executed against real inputs in `tests/`:
+Every stage below is written in `#[total]` Fang, formally verified with `verify_program`, and executed against real inputs in `tests/` (**154 tests across 37 test files**, including 8 soundness/adversarial regression suites for Reports 1–7, `float_soundness`, and `adversarial_soundness`):
 
-> **Soundness notice (`2026.12.25+2345`):** Earlier versions had soundness bugs in `f64` verification (prior to `2026.12.25+2035`), integer/array VC generation (16 cases in `Fang-raport-2`), `LiftCtx` quantifier-ID collisions, direct WASM `let`-shadowing, 9 harder cases in Issue #1 (`Report 3`), and 8 assignment-order/`str_len` cases in Issue #3 (`Report 4`). In Issue #4 (`Report 5`), ~10,000 random differential trials found **0 false proofs**. In Issue #5 (`Report 6`), 4,000+4,000 random trials and 800 WASM trials found **0 false proofs / 0 mismatches**; `2026.12.25+2330` rewrote the C11 backend to hoist statements. In Issue #6 (`Report 7`), 3,000 random C11 trials and 1,200+2,000 prover trials found **0 failures / 0 mismatches**; `2026.12.25+2345` fixes the remaining C11 edge cases (`u64` `for` counter type, full-precision `%.17g` `f64` printing, `--unproved` runtime bounds/div-zero/shift/`sqrt_f64` checks, slice `materialize`, C keyword & stdlib name collision prefixes, parameter/length-name isolation, topological struct/enum ordering, and struct/enum `==`/`!=` helpers). All are locked in regression tests with live Z3 verification in Ubuntu CI. Thanks to **Tomasz Brodzikowski ([@tomasznonspam-sketch](https://github.com/tomasznonspam-sketch))** for all seven audits and Issue #2 suggestions. Please re-verify prior modules and regenerate proof certificates (`fang cert --verify --reprove`). For exact fixed-point arithmetic proofs, use `std/fixed.fg`.
+> **Soundness notice (`2026.12.25+2345`):** Earlier versions had soundness bugs in `f64` verification (prior to `2026.12.25+2035`), integer/array VC generation (16 cases in `Fang-raport-2`), `LiftCtx` quantifier-ID collisions, direct WASM `let`-shadowing, 9 harder cases in Issue #1 (`Report 3`), and 8 assignment-order/`str_len` cases in Issue #3 (`Report 4`). In Issue #4 (`Report 5`), ~10,000 random differential trials found **0 false proofs**. In Issue #5 (`Report 6`), 4,000+4,000 random trials and 800 WASM trials found **0 false proofs / 0 mismatches**; `2026.12.25+2330` rewrote the C11 backend to hoist statements. In Issue #6 (`Report 7`), 3,000 random C11 trials and 1,200+2,000 prover trials found **0 failures / 0 mismatches**; `2026.12.25+2345` fixes the remaining C11 edge cases (`u64` `for` counter type, full-precision `%.17g` `f64` printing, `--unproved` runtime bounds/div-zero/shift/`sqrt_f64` checks, slice `materialize`, C keyword & stdlib name collision prefixes, parameter/length-name isolation, topological struct/enum ordering, and struct/enum `==`/`!=` helpers). **Open:** [Issue #7 (Report 8)](https://github.com/King4s/fang/issues/7) tracks C backend operand evaluation order edge cases (also in proved programs). All closed reports are locked in regression tests with live Z3 verification in Ubuntu CI. Thanks to **Tomasz Brodzikowski ([@tomasznonspam-sketch](https://github.com/tomasznonspam-sketch))** for all independent audits and Issue #2 suggestions. Please re-verify prior modules and regenerate proof certificates (`fang cert --verify --reprove`). For exact fixed-point arithmetic proofs, use `std/fixed.fg`.
 
 | Stage | Test File | What It Verifies |
 |---:|---|---|
@@ -99,7 +99,7 @@ Real hardware proof on a fanless 2012 **MitraStar STG-212** (Oxford OX820 dual-c
 - **Self-Updater & Popup Notifier (`fang update`)**: Zero-dependency updater checking GitHub Releases, verifying `.sha256` checksums, safely swapping the binary (with `.old` rollback on Windows), syncing `SKILL.md`, and optionally installing a Windows Task Scheduler popup notifier (`--install-notifier`).
 - **Executable Counterexample Witnesses (`fang witness`)**: Replays prover counterexamples directly in the checked interpreter to confirm real runtime crashes and emits `#[test]` repro functions.
 - **Proof Auditing & Contract Regression Gate (`fang audit` / `fang contract-diff`)**: Flags `#[trusted]`, `#[unproved]`, `assume`, SMT-detected **vacuous `requires`**, trivial `ensures`, missing `pub fn` contracts, and semantically detects weakened `ensures` or strengthened `requires` between versions (even across parameter renames).
-- **Tamper-Evident Proof Certificates (`fang cert`)**: Emits `fang.proof-certificate/v1` JSON signed with pure-Rust SHA-256 over all source files, stdlib modules, and proof outcomes (`--verify` detects single-byte tampering).
+- **Tamper-Evident Proof Certificates (`fang cert`)**: Emits `fang.proof-certificate/v1` JSON signed with pure-Rust SHA-256 over all source files, stdlib modules, and proof outcomes (`--verify` detects single-byte tampering; `--reprove` re-runs verification against current compiler rules).
 - **Adaptive Improvement Loop (`fang loop`)**: Self-stopping improvement engine with `--plan`, `--judge [--record]`, autonomous `--improve-cmd` + `--test-cmd` gates, plateau detection (`--patience`), `--budget-secs`, `--stop-on-perfect`, and `--git-guard` rollback.
 - **High-Throughput Agent Interfaces**:
   - `fang mcp` — 13 stdio MCP tools (`fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`).
@@ -187,7 +187,9 @@ fang update --uninstall-notifier        # remove the scheduled popup notifier
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md) — module pipeline from lexer to prover, backends, and MCP
+- [Live Technical Docs & Test Data](https://king4s.github.io/fang/) — auto-published GitHub Pages site with [`llms.txt`](https://king4s.github.io/fang/llms.txt), [`llms-full.txt`](https://king4s.github.io/fang/llms-full.txt), and live JSON endpoints
+- [Technical Specification](docs/TECHNICAL_SPEC.md) — type rules, VCGen/SMT design, TCB/limitations, and independent audit log (Reports 1–8)
+- [Architecture](docs/ARCHITECTURE.md) — complete 55-module compiler pipeline (`<= 750` lines/file, 0 external deps)
 - [Bare-Metal ARMv6 NAS Showcase](docs/SHOWCASE_ARMV6_NAS.md) — 2012 128 MB NAS: zero-libc static `svc #0` + Fang (`10.7 KB` / `4 KB` RSS, `393/393 VCs`) & ARMv6K benchmarks
 - [Roadmap](docs/ROADMAP.md) — completed milestones and next planned features
 - [Contributing](CONTRIBUTING.md) — zero-dependency policy, 750-line file limit, CalVer, and testing gates
