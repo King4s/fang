@@ -1,0 +1,61 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Install Z3 for live SMT verification tests
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Run full test suite and capture log
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test | tee target/cargo_test.log
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Collect live scorecard and self-hosted audit
+        run: |
+          ./target/release/fang eval --format json > target/eval.json
+          ./target/release/fang audit fang_core/self_hosted.fg --format json > target/audit_self.json
+      - name: Build static docs and public data site
+        run: |
+          python3 scripts/build_public_docs.py \
+            --out _site \
+            --eval-json target/eval.json \
+            --audit-json target/audit_self.json \
+            --test-log target/cargo_test.log \
+            --commit "${GITHUB_SHA}"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

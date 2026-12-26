@@ -1,9 +1,12 @@
 # Fang
 
 [![CI](https://github.com/King4s/fang/actions/workflows/ci.yml/badge.svg)](https://github.com/King4s/fang/actions/workflows/ci.yml)
+[![Docs & Live Data](https://img.shields.io/badge/docs%20%26%20data-GitHub%20Pages-2ea44f.svg)](https://king4s.github.io/fang/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](Cargo.toml)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20WASM32-lightgrey.svg)](#installation--quick-start)
+
+> **Public Technical Docs & Live Test Data:** [king4s.github.io/fang](https://king4s.github.io/fang/) · [`llms.txt`](https://king4s.github.io/fang/llms.txt) · [`llms-full.txt`](https://king4s.github.io/fang/llms-full.txt) · [`data/scorecard.json`](https://king4s.github.io/fang/data/scorecard.json) · [`docs/TECHNICAL_SPEC.md`](docs/TECHNICAL_SPEC.md)
 
 **Fang** is a **100% headless, zero-GUI, zero-dependency** verified systems language built for **AI agents** across **Windows, Linux, macOS, and WebAssembly**. Inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle), it lets any AI model or pipeline write, auto-repair, formally prove, certify with SHA-256, and export `.fg` modules to **C, TypeScript, JS/WASM, Python, Go, Rust, or LLM tool schemas**.
 
