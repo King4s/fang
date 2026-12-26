@@ -351,7 +351,6 @@ fn rewrite_mccarthy_term(t: &Term) -> Term {
             }
         }
         Term::Len(a) => match rewrite_mccarthy_term(a) {
-            Term::Store(base, _, _) => rewrite_mccarthy_term(&Term::Len(base)),
             Term::Ite(c, th, el) => Term::Ite(
                 c,
                 Box::new(rewrite_mccarthy_term(&Term::Len(th))),
@@ -424,6 +423,6 @@ mod tests {
         assert!(smt.contains("(set-logic QF_NIA)"), "smt:\n{}", smt);
         assert!(smt.contains("(ite (= 1 1) v"), "smt:\n{}", smt);
         assert!(!smt.contains("|store(a, 1, v)[1]|"), "smt:\n{}", smt);
-        assert!(!smt.contains("|len(store(a, 1, v))|"), "smt:\n{}", smt);
+        assert!(smt.contains("|len(store(a, 1, v))|"), "Len(Store) must be preserved for Vec::push:\n{}", smt);
     }
 }
