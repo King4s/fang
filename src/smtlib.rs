@@ -14,16 +14,18 @@ pub fn vc_to_smtlib2(vc: &VerificationCondition) -> String {
     let mut ints = BTreeSet::new();
     let mut bools = BTreeSet::new();
 
-    for p in &vc.premises {
+    let premises: Vec<Formula> = vc.premises.iter().map(rewrite_mccarthy_formula).collect();
+    let goal = rewrite_mccarthy_formula(&vc.goal);
+
+    for p in &premises {
         collect_formula_vars(p, &mut ints, &mut bools);
     }
-    collect_formula_vars(&vc.goal, &mut ints, &mut bools);
+    collect_formula_vars(&goal, &mut ints, &mut bools);
 
     let mut out = String::new();
     out.push_str(&format!("; Fang VC #{} [{}] in {}\n", vc.id, vc.kind, vc.function));
     out.push_str(&format!("; {}\n", vc.description));
-    let has_forall =
-        vc.premises.iter().any(formula_has_forall) || formula_has_forall(&vc.goal);
+    let has_forall = premises.iter().any(formula_has_forall) || formula_has_forall(&goal);
     if has_forall {
         out.push_str("(set-logic ALL)\n");
     } else {
@@ -37,13 +39,13 @@ pub fn vc_to_smtlib2(vc: &VerificationCondition) -> String {
     for v in &bools {
         out.push_str(&format!("(declare-const {} Bool)\n", sanitize_sym(v)));
     }
-    if vc_uses_int_div_mod(vc) {
+    if premises.iter().any(formula_uses_int_div_mod) || formula_uses_int_div_mod(&goal) {
         out.push_str(TDIV_TREM_DEFS);
     }
-    for p in &vc.premises {
+    for p in &premises {
         out.push_str(&format!("(assert {})\n", fmt_formula(p)));
     }
-    out.push_str(&format!("(assert (not {}))\n", fmt_formula(&vc.goal)));
+    out.push_str(&format!("(assert (not {}))\n", fmt_formula(&goal)));
     out.push_str("(check-sat)\n");
     out.push_str("(get-model)\n");
     out
@@ -281,5 +283,147 @@ fn fmt_term(t: &Term) -> String {
         Term::Neg(a) => format!("(- {})", fmt_term(a)),
         Term::Ite(c, th, el) => format!("(ite {} {} {})", fmt_formula(c), fmt_term(th), fmt_term(el)),
         other => sanitize_sym(&other.to_string()),
+    }
+}
+
+fn rewrite_mccarthy_formula(f: &Formula) -> Formula {
+    match f {
+        Formula::Bool(_) | Formula::Atom(_) => f.clone(),
+        Formula::Eq(a, b) => Formula::Eq(rewrite_mccarthy_term(a), rewrite_mccarthy_term(b)),
+        Formula::Ne(a, b) => Formula::Ne(rewrite_mccarthy_term(a), rewrite_mccarthy_term(b)),
+        Formula::Lt(a, b) => Formula::Lt(rewrite_mccarthy_term(a), rewrite_mccarthy_term(b)),
+        Formula::Le(a, b) => Formula::Le(rewrite_mccarthy_term(a), rewrite_mccarthy_term(b)),
+        Formula::Gt(a, b) => Formula::Gt(rewrite_mccarthy_term(a), rewrite_mccarthy_term(b)),
+        Formula::Ge(a, b) => Formula::Ge(rewrite_mccarthy_term(a), rewrite_mccarthy_term(b)),
+        Formula::Not(a) => Formula::Not(Box::new(rewrite_mccarthy_formula(a))),
+        Formula::And(vs) => Formula::And(vs.iter().map(rewrite_mccarthy_formula).collect()),
+        Formula::Or(vs) => Formula::Or(vs.iter().map(rewrite_mccarthy_formula).collect()),
+        Formula::Implies(a, b) => Formula::Implies(
+            Box::new(rewrite_mccarthy_formula(a)),
+            Box::new(rewrite_mccarthy_formula(b)),
+        ),
+        Formula::Forall { var, lo, hi, body } => Formula::Forall {
+            var: var.clone(),
+            lo: rewrite_mccarthy_term(lo),
+            hi: rewrite_mccarthy_term(hi),
+            body: Box::new(rewrite_mccarthy_formula(body)),
+        },
+    }
+}
+
+fn rewrite_mccarthy_term(t: &Term) -> Term {
+    match t {
+        Term::Int(_) | Term::Var(_) => t.clone(),
+        Term::Add(a, b) => Term::Add(Box::new(rewrite_mccarthy_term(a)), Box::new(rewrite_mccarthy_term(b))),
+        Term::Sub(a, b) => Term::Sub(Box::new(rewrite_mccarthy_term(a)), Box::new(rewrite_mccarthy_term(b))),
+        Term::Mul(a, b) => Term::Mul(Box::new(rewrite_mccarthy_term(a)), Box::new(rewrite_mccarthy_term(b))),
+        Term::Div(a, b) => Term::Div(Box::new(rewrite_mccarthy_term(a)), Box::new(rewrite_mccarthy_term(b))),
+        Term::Mod(a, b) => Term::Mod(Box::new(rewrite_mccarthy_term(a)), Box::new(rewrite_mccarthy_term(b))),
+        Term::Neg(a) => Term::Neg(Box::new(rewrite_mccarthy_term(a))),
+        Term::Ite(c, th, el) => Term::Ite(
+            Box::new(rewrite_mccarthy_formula(c)),
+            Box::new(rewrite_mccarthy_term(th)),
+            Box::new(rewrite_mccarthy_term(el)),
+        ),
+        Term::App(name, args) => {
+            Term::App(name.clone(), args.iter().map(rewrite_mccarthy_term).collect())
+        }
+        Term::Store(a, i, v) => Term::Store(
+            Box::new(rewrite_mccarthy_term(a)),
+            Box::new(rewrite_mccarthy_term(i)),
+            Box::new(rewrite_mccarthy_term(v)),
+        ),
+        Term::Select(a, j) => {
+            let a_rw = rewrite_mccarthy_term(a);
+            let j_rw = rewrite_mccarthy_term(j);
+            match a_rw {
+                Term::Store(base, i, v) => Term::Ite(
+                    Box::new(Formula::Eq(*i, j_rw.clone())),
+                    v,
+                    Box::new(rewrite_mccarthy_term(&Term::Select(base, Box::new(j_rw)))),
+                ),
+                Term::Ite(c, th, el) => Term::Ite(
+                    c,
+                    Box::new(rewrite_mccarthy_term(&Term::Select(th, Box::new(j_rw.clone())))),
+                    Box::new(rewrite_mccarthy_term(&Term::Select(el, Box::new(j_rw)))),
+                ),
+                other => Term::Select(Box::new(other), Box::new(j_rw)),
+            }
+        }
+        Term::Len(a) => match rewrite_mccarthy_term(a) {
+            Term::Store(base, _, _) => rewrite_mccarthy_term(&Term::Len(base)),
+            Term::Ite(c, th, el) => Term::Ite(
+                c,
+                Box::new(rewrite_mccarthy_term(&Term::Len(th))),
+                Box::new(rewrite_mccarthy_term(&Term::Len(el))),
+            ),
+            other => Term::Len(Box::new(other)),
+        },
+        Term::Field(a, fld) => match rewrite_mccarthy_term(a) {
+            Term::Ite(c, th, el) => Term::Ite(
+                c,
+                Box::new(rewrite_mccarthy_term(&Term::Field(th, fld.clone()))),
+                Box::new(rewrite_mccarthy_term(&Term::Field(el, fld.clone()))),
+            ),
+            other => Term::Field(Box::new(other), fld.clone()),
+        },
+        Term::Tag(a) => match rewrite_mccarthy_term(a) {
+            Term::Ite(c, th, el) => Term::Ite(
+                c,
+                Box::new(rewrite_mccarthy_term(&Term::Tag(th))),
+                Box::new(rewrite_mccarthy_term(&Term::Tag(el))),
+            ),
+            other => Term::Tag(Box::new(other)),
+        },
+        Term::Payload(a) => match rewrite_mccarthy_term(a) {
+            Term::Ite(c, th, el) => Term::Ite(
+                c,
+                Box::new(rewrite_mccarthy_term(&Term::Payload(th))),
+                Box::new(rewrite_mccarthy_term(&Term::Payload(el))),
+            ),
+            other => Term::Payload(Box::new(other)),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Span;
+    use crate::formula::VcKind;
+
+    #[test]
+    fn smtlib2_rewrites_mccarthy_select_store() {
+        let vc = VerificationCondition {
+            id: 1,
+            function: "set".into(),
+            kind: VcKind::Postcondition,
+            description: "postcondition of 'set' holds".into(),
+            span: Span { file_id: 0, line: 1, col: 1, len: 1 },
+            premises: vec![Formula::Eq(
+                Term::Len(Box::new(Term::Store(
+                    Box::new(Term::Var("a".into())),
+                    Box::new(Term::Int(1)),
+                    Box::new(Term::Var("v".into())),
+                ))),
+                Term::Len(Box::new(Term::Var("a".into()))),
+            )],
+            goal: Formula::Eq(
+                Term::Select(
+                    Box::new(Term::Store(
+                        Box::new(Term::Var("a".into())),
+                        Box::new(Term::Int(1)),
+                        Box::new(Term::Var("v".into())),
+                    )),
+                    Box::new(Term::Int(1)),
+                ),
+                Term::Var("v".into()),
+            ),
+        };
+        let smt = vc_to_smtlib2(&vc);
+        assert!(smt.contains("(set-logic QF_NIA)"), "smt:\n{}", smt);
+        assert!(smt.contains("(ite (= 1 1) v"), "smt:\n{}", smt);
+        assert!(!smt.contains("|store(a, 1, v)[1]|"), "smt:\n{}", smt);
+        assert!(!smt.contains("|len(store(a, 1, v))|"), "smt:\n{}", smt);
     }
 }
