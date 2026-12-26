@@ -31,6 +31,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          mkdir -p target
           cargo test | tee target/cargo_test.log
       - name: Build release binary
         run: cargo build --release --locked
