@@ -115,7 +115,7 @@ pub fn mixed(b: &[i64], idx: usize) -> i64
     let unk_rs = dir.join("unk.exe");
     std::fs::write(&unk_fg, format!("{}\nfn main() {{ println(div_bound(12, 3)); }}\n", src)).unwrap();
     let ok_out = Command::new(fang_bin())
-        .args(["build", unk_fg.to_str().unwrap(), "--hybrid", "-o"])
+        .args(["build", unk_fg.to_str().unwrap(), "--hybrid", "--emit-rs", "-o"])
         .arg(&unk_rs)
         .output()
         .unwrap();
@@ -124,6 +124,18 @@ pub fn mixed(b: &[i64], idx: usize) -> i64
         "fang build --hybrid failed on Unknown-only program:\n{}\n{}",
         String::from_utf8_lossy(&ok_out.stdout),
         String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let emitted_rs = dir.join("unk.generated.rs");
+    assert!(
+        emitted_rs.exists(),
+        "expected emitted Rust file at {}",
+        emitted_rs.display()
+    );
+    let emitted_src = std::fs::read_to_string(&emitted_rs).unwrap();
+    assert!(
+        emitted_src.contains("--hybrid: 1 unproved check(s) retained at runtime"),
+        "emitted Rust missing hybrid marker:\n{}",
+        emitted_src
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -162,6 +162,26 @@ pub fn build_test_runner(
     compile_rust_source(&emitter.out, opts)
 }
 
+fn sanitize_crate_name(raw: &str) -> String {
+    let mut name: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() || name.chars().all(|c| c == '_') {
+        return "fang_out".to_string();
+    }
+    if name.as_bytes()[0].is_ascii_digit() {
+        name.insert(0, '_');
+    }
+    name
+}
+
 fn compile_rust_source(rust_code: &str, opts: &CodegenOptions) -> Result<BuildArtifact, String> {
     if let Some(parent) = opts.output_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -170,15 +190,17 @@ fn compile_rust_source(rust_code: &str, opts: &CodegenOptions) -> Result<BuildAr
         }
     }
 
+    let crate_name = sanitize_crate_name(
+        opts.output_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fang_out"),
+    );
+
     let tmp_rs = opts.emit_rs.clone().unwrap_or_else(|| {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
-        let stem = opts
-            .output_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("fang_out");
-        p.push(format!("fang_{}_{}.rs", stem, pid));
+        p.push(format!("fang_{}_{}.rs", crate_name, pid));
         p
     });
     if let Some(parent) = tmp_rs.parent() {
@@ -192,6 +214,7 @@ fn compile_rust_source(rust_code: &str, opts: &CodegenOptions) -> Result<BuildAr
 
     let mut cmd = Command::new("rustc");
     cmd.arg("--edition=2021");
+    cmd.arg("--crate-name").arg(&crate_name);
     if opts.target.is_wasm() {
         cmd.arg("--crate-type=cdylib");
     } else {
