@@ -99,7 +99,7 @@ pub fn verify_program_cached(
             });
             continue;
         }
-        if f.attrs.unproved {
+        if f.attrs.unproved || f.attrs.prop_test {
             fn_reports.push(FnReport {
                 name: f.name.clone(),
                 status: FnStatus::Unproved,

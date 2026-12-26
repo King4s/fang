@@ -14,6 +14,7 @@ mod bindgen_wasm;
 pub mod borrow;
 pub mod cache;
 pub mod cert;
+pub mod effects;
 pub mod eval;
 pub mod formula;
 pub mod interp;
@@ -31,6 +32,7 @@ pub mod mono;
 pub mod parser;
 mod parser_expr;
 mod parser_stmt;
+pub mod proptest;
 pub mod prover;
 mod prover_lift;
 pub mod quant;
@@ -101,6 +103,29 @@ impl VerificationReport {
     }
 }
 
+/// Fail-closed hybrid check selector: returns the set of `Span`s whose VCs returned `Unknown`
+/// so codegen can retain runtime checks only on those operations. Returns `Err` if any VC was
+/// refuted by the prover.
+pub fn collect_hybrid_unproved_spans(
+    report: &VerificationReport,
+) -> Result<std::collections::HashSet<ast::Span>, Vec<&FailedVc>> {
+    let refuted: Vec<&FailedVc> = report
+        .failures
+        .iter()
+        .filter(|f| matches!(f.outcome, ProofOutcome::Refuted { .. }))
+        .collect();
+    if !refuted.is_empty() {
+        return Err(refuted);
+    }
+    let spans = report
+        .failures
+        .iter()
+        .filter(|f| matches!(f.outcome, ProofOutcome::Unknown { .. }))
+        .map(|f| f.vc.span)
+        .collect();
+    Ok(spans)
+}
+
 pub fn check_source(source: &str) -> Result<CheckedProgram, Vec<Diagnostic>> {
     let program = parser::parse_source(source).map_err(|d| vec![d])?;
     typecheck::typecheck(program)
@@ -135,7 +160,7 @@ pub fn verify_program_with_ptr_bits(
         .map(|f| {
             let status = if f.attrs.trusted {
                 FnStatus::Trusted
-            } else if f.attrs.unproved {
+            } else if f.attrs.unproved || f.attrs.prop_test {
                 FnStatus::Unproved
             } else {
                 FnStatus::Verified

@@ -1,6 +1,6 @@
 # Fang Architecture
 
-All **56 Rust modules** in `src/` are kept strictly **<= 750 lines** (current max: `723` lines in `src/cli_cmd.rs`) with **0 external crate dependencies** in root `Cargo.toml`.
+All **58 Rust modules** in `src/` are kept strictly **<= 750 lines** (max: `750` lines) with **0 external crate dependencies** in root `Cargo.toml`.
 
 ```text
 .fg files + fang.toml + embedded stdlib (stdlib.rs — 13 verified modules)
@@ -12,6 +12,8 @@ All **56 Rust modules** in `src/` are kept strictly **<= 750 lines** (current ma
   -> typecheck.rs + typecheck_expr.rs + typecheck_resolve.rs
                                                     (static type checker, mixed-int spec inference, E02xx)
   -> borrow.rs                                      (ownership & borrow checker: E0260 move, E0261 mut alias)
+  -> effects.rs                                     (static effect/capability checker: #[pure], needs { io, fs }, E0270/E0271)
+  -> proptest.rs                                    (deterministic #[prop_test] generator + automatic shrinking)
   -> formula.rs                                     (IR formulas, terms, VcKind, proof obligations)
   -> vcgen.rs + vcgen_expr.rs + vcgen_call.rs + vcgen_loop.rs + vcgen_float.rs
                                                     (verification condition generator: int, array, loop, IEEE-754 f64)

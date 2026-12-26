@@ -1,12 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::process::Command;
 
 use crate::ast::{
-    Block, CheckedProgram, EnumDef, Expr, ExprKind, Function, MatchArm, MatchPattern, Stmt,
+    Block, CheckedProgram, EnumDef, Expr, ExprKind, Function, MatchArm, MatchPattern, Span, Stmt,
     StructDef, Type,
 };
 use crate::backend::{Backend, BuildArtifact, CodegenOptions};
+use crate::backend_c_helpers::compile_c_artifact;
 pub use crate::backend_c_helpers::c_type;
 
 /// Portable C11 backend (no `rustc` required to compile the emitted `.c` file).
@@ -25,12 +24,23 @@ impl CBackend {
         skip_main: bool,
         runtime_checks: bool,
     ) -> Result<String, String> {
+        Self::try_emit_source_hybrid(checked, skip_main, runtime_checks, HashSet::new())
+    }
+
+    /// Emit C11 source keeping runtime checks on `unproved_spans` (or all ops if `runtime_checks`).
+    pub fn try_emit_source_hybrid(
+        checked: &CheckedProgram,
+        skip_main: bool,
+        runtime_checks: bool,
+        unproved_spans: HashSet<Span>,
+    ) -> Result<String, String> {
         let mut e = CEmitter::new(
             checked,
             skip_main,
             runtime_checks,
             HashSet::new(),
             HashSet::new(),
+            unproved_spans,
         );
         e.emit_program();
         if !e.errors.is_empty() {
@@ -40,13 +50,31 @@ impl CBackend {
         Ok(e.out)
     }
 
+    /// Build a C11 binary keeping runtime checks only on `unproved_spans`.
+    pub fn build_hybrid(
+        &self,
+        checked: &CheckedProgram,
+        opts: &CodegenOptions,
+        unproved_spans: HashSet<Span>,
+    ) -> Result<BuildArtifact, String> {
+        let c_code = Self::try_emit_source_hybrid(checked, false, !opts.verified, unproved_spans)?;
+        compile_c_artifact(c_code, opts)
+    }
+
     /// Emit C11 source for `bindgen --lang c`, keeping only validated exported API names unprefixed.
     pub fn try_emit_bindgen_source(
         checked: &CheckedProgram,
         exported_fns: HashSet<String>,
         exported_structs: HashSet<String>,
     ) -> Result<String, String> {
-        let mut e = CEmitter::new(checked, true, false, exported_fns, exported_structs);
+        let mut e = CEmitter::new(
+            checked,
+            true,
+            false,
+            exported_fns,
+            exported_structs,
+            HashSet::new(),
+        );
         e.emit_program();
         if !e.errors.is_empty() {
             e.errors.dedup();
@@ -68,6 +96,7 @@ impl Backend for CBackend {
             !opts.verified,
             HashSet::new(),
             HashSet::new(),
+            HashSet::new(),
         );
         e.emit_program();
         e.out
@@ -79,49 +108,7 @@ impl Backend for CBackend {
         opts: &CodegenOptions,
     ) -> Result<BuildArtifact, String> {
         let c_code = Self::try_emit_source_checked(checked, false, !opts.verified)?;
-        let c_path = opts
-            .emit_rs
-            .clone()
-            .unwrap_or_else(|| opts.output_path.with_extension("c"));
-        if let Some(parent) = c_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-        }
-        fs::write(&c_path, &c_code).map_err(|e| format!("failed to write C file: {}", e))?;
-
-        let cc = ["gcc", "clang"]
-            .iter()
-            .find(|tool| Command::new(tool).arg("--version").output().is_ok())
-            .copied();
-
-        let Some(cc) = cc else {
-            return Err(format!(
-                "emitted C11 source to '{}', but no C compiler (gcc/clang) was found on PATH",
-                c_path.display()
-            ));
-        };
-
-        let mut cmd = Command::new(cc);
-        cmd.arg("-std=c11");
-        if opts.release {
-            cmd.arg("-O3");
-        }
-        cmd.arg("-o").arg(&opts.output_path).arg(&c_path).arg("-lm");
-        let output = cmd.output().map_err(|e| format!("failed to run {}: {}", cc, e))?;
-        if !output.status.success() {
-            return Err(format!(
-                "{} failed:\n{}",
-                cc,
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-
-        Ok(BuildArtifact {
-            output_path: opts.output_path.clone(),
-            generated_rust: c_code,
-            rust_path: Some(c_path),
-        })
+        compile_c_artifact(c_code, opts)
     }
 }
 
@@ -131,6 +118,7 @@ pub(crate) struct CEmitter<'a> {
     pub(crate) indent: usize,
     pub(crate) skip_main: bool,
     pub(crate) runtime_checks: bool,
+    pub(crate) unproved_spans: HashSet<Span>,
     pub(crate) exported_fns: HashSet<String>,
     pub(crate) exported_structs: HashSet<String>,
     pub(crate) errors: Vec<String>,
@@ -147,6 +135,7 @@ impl<'a> CEmitter<'a> {
         runtime_checks: bool,
         exported_fns: HashSet<String>,
         exported_structs: HashSet<String>,
+        unproved_spans: HashSet<Span>,
     ) -> Self {
         Self {
             checked,
@@ -154,6 +143,7 @@ impl<'a> CEmitter<'a> {
             indent: 0,
             skip_main,
             runtime_checks,
+            unproved_spans,
             exported_fns,
             exported_structs,
             errors: Vec::new(),
@@ -227,6 +217,8 @@ impl<'a> CEmitter<'a> {
     fn emit_program(&mut self) {
         if self.runtime_checks {
             self.line("/* Generated by Fang C11 backend (--unproved: runtime checks retained) */");
+        } else if !self.unproved_spans.is_empty() {
+            self.line("/* Generated by Fang C11 backend (--hybrid: runtime checks retained on unproved ops) */");
         } else {
             self.line("/* Generated by Fang C11 backend (verified source) */");
         }
@@ -261,14 +253,14 @@ impl<'a> CEmitter<'a> {
         }
         self.emit_sorted_types_and_eq_helpers();
         for f in &self.checked.program.functions {
-            if f.name != "main" {
+            if f.name != "main" && !f.attrs.prop_test {
                 let sig = self.fn_sig(f);
                 self.line(&format!("{};", sig));
             }
         }
         self.out.push('\n');
         for f in &self.checked.program.functions {
-            if self.skip_main && f.name == "main" {
+            if (self.skip_main && f.name == "main") || f.attrs.prop_test {
                 continue;
             }
             self.emit_fn(f);
@@ -617,13 +609,13 @@ impl<'a> CEmitter<'a> {
                 let c_name = self.lookup_var(name);
                 self.emit_assign_val(&c_name, &v_s, &val_ty);
             }
-            Stmt::IndexAssign { target, index, value, .. } => {
+            Stmt::IndexAssign { target, index, value, span } => {
                 let val_ty = self.checked.expr_type(value).clone();
                 let v_s = self.eval_expr(value);
                 let v_tmp = self.materialize(v_s, &val_ty);
                 let i_s = self.eval_expr(index);
                 let c_target = self.lookup_var(target);
-                let i_use = if self.runtime_checks {
+                let i_use = if self.needs_runtime_check(*span) {
                     let ity = self.checked.expr_type(index).clone();
                     let itmp = self.materialize(i_s, &ity);
                     if let Some(len_s) = self.slice_lens.get(&c_target).cloned() {
@@ -702,8 +694,8 @@ impl<'a> CEmitter<'a> {
                 }
             }
             Stmt::Expr(e) => self.emit_expr_into(e, None, false),
-            Stmt::Assert { expr, .. } => {
-                if self.runtime_checks {
+            Stmt::Assert { expr, span } => {
+                if self.needs_runtime_check(*span) {
                     let c = self.eval_expr(expr);
                     self.line(&format!("if (!({})) {{ fprintf(stderr, \"Fang runtime error: assertion failed\\n\"); abort(); }}", c));
                 }

@@ -34,8 +34,8 @@ USAGE:
     fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
     fang explain     [file.fg] [--format text|json] [--solver builtin|z3|auto]
     fang build       [file.fg] [-o <out>] [--backend rust|c|wasm] [--emit-c] [--release] [--target <triple>]
-                               [--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
-    fang run         [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]
+                               [--hybrid|--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
+    fang run         [file.fg] [--interp] [--release] [--hybrid|--unproved] [--solver builtin|z3|auto]
     fang bindgen     <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>]
     fang update      [--check] [--yes] [--force] [--repo <owner/name>] [--format text|json]
                      [--install-notifier [--interval-mins <n>]] [--uninstall-notifier]
@@ -66,8 +66,8 @@ pub fn print_subcommand_help(cmd: &str) -> bool {
         "batch" => "usage: fang batch   (NDJSON verification worker on stdio)",
         "test" => "usage: fang test [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]",
         "explain" => "usage: fang explain [file.fg] [--format text|json] [--solver builtin|z3|auto]",
-        "build" => "usage: fang build [file.fg] [-o <out>] [--backend rust|c|wasm] [--emit-c] [--release] [--target <triple>] [--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]",
-        "run" => "usage: fang run [file.fg] [--interp] [--release] [--unproved] [--solver builtin|z3|auto]",
+        "build" => "usage: fang build [file.fg] [-o <out>] [--backend rust|c|wasm] [--emit-c] [--release] [--target <triple>] [--hybrid|--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]",
+        "run" => "usage: fang run [file.fg] [--interp] [--release] [--hybrid|--unproved] [--solver builtin|z3|auto]",
         "bindgen" => "usage: fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>]",
         "update" => "usage: fang update [--check] [--yes] [--force] [--repo <owner/name>] [--format text|json] [--install-notifier [--interval-mins <n>]] [--uninstall-notifier] [--notify-now | --test-notify]",
         "lsp" => "usage: fang lsp   (headless stdio Language Server)",

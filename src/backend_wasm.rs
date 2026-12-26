@@ -217,7 +217,7 @@ pub fn compile_to_wasm_bytes(checked: &CheckedProgram) -> Result<Vec<u8>, String
         .program
         .functions
         .iter()
-        .filter(|f| f.name != "main" && !f.attrs.test)
+        .filter(|f| f.name != "main" && !f.attrs.test && !f.attrs.prop_test)
         .collect();
     if user_fns.is_empty() {
         return Err("no exportable functions found for direct WASM".into());

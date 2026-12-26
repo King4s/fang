@@ -39,7 +39,7 @@ impl<'a> RustEmitter<'a> {
             ExprKind::Binary(op, lhs, rhs) => {
                 let l = wrap_atom(lhs, self.fmt_expr(lhs));
                 let r = wrap_atom(rhs, self.fmt_expr(rhs));
-                if self.in_verified_fn
+                if self.op_is_verified(expr.span)
                     && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
                     && ty.is_int()
                 {
@@ -50,7 +50,7 @@ impl<'a> RustEmitter<'a> {
                         _ => unreachable!(),
                     };
                     format!("unsafe {{ {}.{}({}) }}", l, method, self.fmt_expr(rhs))
-                } else if self.in_verified_fn && matches!(op, BinOp::Shl | BinOp::Shr) {
+                } else if self.op_is_verified(expr.span) && matches!(op, BinOp::Shl | BinOp::Shr) {
                     let method = if *op == BinOp::Shl {
                         "wrapping_shl"
                     } else {
@@ -172,7 +172,7 @@ impl<'a> RustEmitter<'a> {
                 match method.as_str() {
                     "push" if args.len() == 1 => format!("{}.push({})", recv, self.fmt_expr(&args[0])),
                     "pop" => {
-                        if self.in_verified_fn {
+                        if self.op_is_verified(expr.span) {
                             format!("unsafe {{ {}.pop().unwrap_unchecked() }}", recv)
                         } else {
                             format!("{}.pop().unwrap()", recv)
@@ -214,7 +214,7 @@ impl<'a> RustEmitter<'a> {
             ExprKind::Index { base, index } => {
                 let b = self.fmt_expr(base);
                 let i = self.fmt_expr(index);
-                if self.in_verified_fn {
+                if self.op_is_verified(expr.span) {
                     format!("unsafe {{ *({}).get_unchecked({}) }}", b, i)
                 } else {
                     format!("({})[{}]", b, i)
@@ -253,10 +253,10 @@ impl<'a> RustEmitter<'a> {
                 Stmt::Assign { name, value, .. } => {
                     parts.push(format!("{} = {};", name, self.fmt_expr(value)));
                 }
-                Stmt::IndexAssign { target, index, value, .. } => {
+                Stmt::IndexAssign { target, index, value, span } => {
                     let i = self.fmt_expr(index);
                     let v = self.fmt_expr(value);
-                    if self.in_verified_fn {
+                    if self.op_is_verified(*span) {
                         parts.push(format!("unsafe {{ *({}).get_unchecked_mut({}) = {}; }}", target, i, v));
                     } else {
                         parts.push(format!("({})[{}] = {};", target, i, v));
@@ -280,8 +280,8 @@ impl<'a> RustEmitter<'a> {
                     }
                 }
                 Stmt::Expr(e) => parts.push(format!("{};", self.fmt_expr(e))),
-                Stmt::Assert { expr, .. } => {
-                    if !self.in_verified_fn && !expr_uses_spec(expr, self.checked) {
+                Stmt::Assert { expr, span } => {
+                    if !self.op_is_verified(*span) && !expr_uses_spec(expr, self.checked) {
                         parts.push(format!("assert!({});", self.fmt_expr(expr)));
                     }
                 }

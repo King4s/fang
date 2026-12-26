@@ -1,5 +1,55 @@
+use std::fs;
+use std::process::Command;
+
 use crate::ast::{BinOp, Expr, ExprKind, Type, UnOp};
+use crate::backend::{BuildArtifact, CodegenOptions};
 use crate::backend_c::CEmitter;
+
+pub(crate) fn compile_c_artifact(c_code: String, opts: &CodegenOptions) -> Result<BuildArtifact, String> {
+    let c_path = opts
+        .emit_rs
+        .clone()
+        .unwrap_or_else(|| opts.output_path.with_extension("c"));
+    if let Some(parent) = c_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    fs::write(&c_path, &c_code).map_err(|e| format!("failed to write C file: {}", e))?;
+
+    let cc = ["gcc", "clang"]
+        .iter()
+        .find(|tool| Command::new(tool).arg("--version").output().is_ok())
+        .copied();
+
+    let Some(cc) = cc else {
+        return Err(format!(
+            "emitted C11 source to '{}', but no C compiler (gcc/clang) was found on PATH",
+            c_path.display()
+        ));
+    };
+
+    let mut cmd = Command::new(cc);
+    cmd.arg("-std=c11");
+    if opts.release {
+        cmd.arg("-O3");
+    }
+    cmd.arg("-o").arg(&opts.output_path).arg(&c_path).arg("-lm");
+    let output = cmd.output().map_err(|e| format!("failed to run {}: {}", cc, e))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} failed:\n{}",
+            cc,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+
+    Ok(BuildArtifact {
+        output_path: opts.output_path.clone(),
+        generated_rust: c_code,
+        rust_path: Some(c_path),
+    })
+}
 
 pub fn c_type(ty: &Type) -> &'static str {
     match ty {
@@ -230,6 +280,10 @@ pub(crate) fn is_c_reserved_or_stdlib(name: &str) -> bool {
 }
 
 impl<'a> CEmitter<'a> {
+    pub(crate) fn needs_runtime_check(&self, span: crate::ast::Span) -> bool {
+        self.runtime_checks || self.unproved_spans.contains(&span)
+    }
+
     pub(crate) fn emit_checked_int_binop(
         &mut self,
         op: &BinOp,

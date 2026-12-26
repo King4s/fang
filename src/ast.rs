@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 /// Source span with 0-based file index and 1-based line/column coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Span {
     pub file_id: usize,
     pub line: usize,
@@ -300,6 +300,8 @@ pub struct FnAttrs {
     pub trusted: bool,
     pub unproved: bool,
     pub test: bool,
+    pub prop_test: bool,
+    pub pure: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -345,6 +347,7 @@ pub struct Function {
     pub ret_type: Type,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    pub needs: Option<Vec<(String, Span)>>,
     pub body: Block,
     pub span: Span,
 }

@@ -15,6 +15,9 @@ pub struct AssumeSite {
 pub struct AuditReport {
     pub pub_fn_count: usize,
     pub total_fn_count: usize,
+    pub pure_pub_count: usize,
+    pub impure_pub_fns: Vec<(String, Vec<String>)>,
+    pub undeclared_effect_pub: Vec<String>,
     pub trusted_fns: Vec<String>,
     pub unproved_fns: Vec<String>,
     pub assume_sites: Vec<AssumeSite>,
@@ -34,13 +37,28 @@ impl AuditReport {
             && self.trivial_ensures.is_empty()
     }
 
-    /// True when `is_clean()` holds AND every non-main/non-test `pub fn` is `#[total]` with `ensures`.
+    /// True when `is_clean()` holds AND every non-main/non-test `pub fn` is `#[total]` with `ensures`
+    /// and explicitly declares any host effects via `needs { ... }`.
     pub fn is_strict_clean(&self) -> bool {
-        self.is_clean() && self.missing_ensures.is_empty() && self.non_total_pub.is_empty()
+        self.is_clean()
+            && self.missing_ensures.is_empty()
+            && self.non_total_pub.is_empty()
+            && self.undeclared_effect_pub.is_empty()
     }
 
     pub fn to_json(&self) -> JsonValue {
         let strs = |vs: &[String]| JsonValue::Array(vs.iter().map(|s| JsonValue::Str(s.clone())).collect());
+        let impure = JsonValue::Array(
+            self.impure_pub_fns
+                .iter()
+                .map(|(name, effs)| {
+                    JsonValue::obj(vec![
+                        ("function", JsonValue::Str(name.clone())),
+                        ("effects", strs(effs)),
+                    ])
+                })
+                .collect(),
+        );
         let assumes = JsonValue::Array(
             self.assume_sites
                 .iter()
@@ -58,6 +76,9 @@ impl AuditReport {
             ("strict_ok", JsonValue::Bool(self.is_strict_clean())),
             ("pub_fn_count", JsonValue::Int(self.pub_fn_count as i64)),
             ("total_fn_count", JsonValue::Int(self.total_fn_count as i64)),
+            ("pure_pub_count", JsonValue::Int(self.pure_pub_count as i64)),
+            ("impure_pub_fns", impure),
+            ("undeclared_effect_pub", strs(&self.undeclared_effect_pub)),
             ("trusted_fns", strs(&self.trusted_fns)),
             ("unproved_fns", strs(&self.unproved_fns)),
             ("assume_sites", assumes),
@@ -139,9 +160,13 @@ fn count_assumes_in_fn(f: &Function) -> usize {
 /// Audit a checked Fang program for TCB escape hatches, vacuous `requires`, trivial `ensures`,
 /// and public API contract coverage.
 pub fn audit_program(checked: &CheckedProgram, solver: SolverMode) -> AuditReport {
+    let inferred_effects = crate::effects::infer_program_effects(&checked.program);
     let mut rep = AuditReport {
         pub_fn_count: 0,
         total_fn_count: 0,
+        pure_pub_count: 0,
+        impure_pub_fns: Vec::new(),
+        undeclared_effect_pub: Vec::new(),
         trusted_fns: Vec::new(),
         unproved_fns: Vec::new(),
         assume_sites: Vec::new(),
@@ -152,13 +177,25 @@ pub fn audit_program(checked: &CheckedProgram, solver: SolverMode) -> AuditRepor
     };
 
     for f in &checked.program.functions {
-        if f.attrs.test {
+        if f.attrs.test || f.attrs.prop_test {
             continue;
         }
         rep.total_fn_count += 1;
         let is_api_pub = f.is_pub && f.name != "main";
         if is_api_pub {
             rep.pub_fn_count += 1;
+            let effs: Vec<String> = inferred_effects
+                .get(&f.name)
+                .map(|s| s.iter().map(|e| e.as_str().to_string()).collect())
+                .unwrap_or_default();
+            if effs.is_empty() {
+                rep.pure_pub_count += 1;
+            } else {
+                rep.impure_pub_fns.push((f.name.clone(), effs));
+                if f.needs.is_none() {
+                    rep.undeclared_effect_pub.push(f.name.clone());
+                }
+            }
             if f.ensures.is_empty() {
                 rep.missing_ensures.push(f.name.clone());
             }
@@ -364,11 +401,21 @@ pub fn diff_contracts(
 
 pub fn format_audit_text(rep: &AuditReport) -> String {
     let mut s = format!(
-        "Fang Proof Audit: {} ({} pub fn, {} total fn)\n",
+        "Fang Proof Audit: {} ({} pub fn, {} pure pub fn, {} total fn)\n",
         if rep.is_clean() { "CLEAN" } else { "ISSUES FOUND" },
         rep.pub_fn_count,
+        rep.pure_pub_count,
         rep.total_fn_count
     );
+    for (name, effs) in &rep.impure_pub_fns {
+        s.push_str(&format!("  [EFFECTS ] {} ({})\n", name, effs.join(", ")));
+    }
+    if !rep.undeclared_effect_pub.is_empty() {
+        s.push_str(&format!(
+            "  [NO-NEEDS] {} pub fn perform undeclared effects\n",
+            rep.undeclared_effect_pub.join(", ")
+        ));
+    }
     if !rep.trusted_fns.is_empty() {
         s.push_str(&format!("  [TRUSTED ] {}\n", rep.trusted_fns.join(", ")));
     }

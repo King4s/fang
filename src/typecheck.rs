@@ -46,11 +46,12 @@ pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>
             axiom_deps: tc.axiom_deps,
             warnings: tc.warnings,
         };
-        let borrow_errs = check_borrows(&checked);
-        if borrow_errs.is_empty() {
+        let mut errs = check_borrows(&checked);
+        errs.extend(crate::effects::check_effects(&checked.program));
+        if errs.is_empty() {
             Ok(checked)
         } else {
-            Err(borrow_errs)
+            Err(errs)
         }
     } else {
         Err(tc.errors)
@@ -266,6 +267,40 @@ impl TypeChecker {
                 ),
                 f.span,
             ));
+        }
+        if f.attrs.test && f.attrs.prop_test {
+            self.errors.push(Diagnostic::error(
+                "E0265",
+                format!("function '{}' cannot be both #[test] and #[prop_test]", f.name),
+                f.span,
+            ));
+        }
+        if f.attrs.prop_test {
+            if f.params.is_empty() || !matches!(f.ret_type, Type::Unit | Type::Bool) {
+                self.errors.push(Diagnostic::error(
+                    "E0265",
+                    format!(
+                        "#[prop_test] function '{}' must take at least one parameter and return bool or ()",
+                        f.name
+                    ),
+                    f.span,
+                ));
+            }
+            for p in &f.params {
+                let ok = p.ty.is_int()
+                    || matches!(p.ty, Type::F64 | Type::Bool)
+                    || matches!(&p.ty, Type::Array(e, _) | Type::Slice(e) if e.is_int() || matches!(**e, Type::F64 | Type::Bool));
+                if !ok {
+                    self.errors.push(Diagnostic::error(
+                        "E0265",
+                        format!(
+                            "unsupported parameter type '{}' in #[prop_test] '{}' (supported: ints, f64, bool, arrays/slices of scalars)",
+                            p.ty, f.name
+                        ),
+                        p.span,
+                    ));
+                }
+            }
         }
 
         self.scopes.clear();

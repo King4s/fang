@@ -264,6 +264,8 @@ impl Parser {
                 "trusted" => attrs.trusted = true,
                 "unproved" => attrs.unproved = true,
                 "test" => attrs.test = true,
+                "prop_test" => attrs.prop_test = true,
+                "pure" => attrs.pure = true,
                 _ => {
                     return Err(Diagnostic::error(
                         "E0105",
@@ -395,6 +397,7 @@ impl Parser {
 
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
+        let mut needs: Option<Vec<(String, Span)>> = None;
         loop {
             match self.peek_kind() {
                 TokenKind::Requires => {
@@ -408,6 +411,22 @@ impl Parser {
                     self.expect(TokenKind::LBrace, "'{'")?;
                     ensures.push(self.parse_expr_with_struct(true)?);
                     self.expect(TokenKind::RBrace, "'}'")?;
+                }
+                TokenKind::Ident(s) if s == "needs" => {
+                    self.advance();
+                    self.expect(TokenKind::LBrace, "'{'")?;
+                    let mut caps = needs.unwrap_or_default();
+                    while *self.peek_kind() != TokenKind::RBrace
+                        && *self.peek_kind() != TokenKind::Eof
+                    {
+                        let (cap, cspan) = self.expect_ident("capability name")?;
+                        caps.push((cap, cspan));
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::RBrace, "'}'")?;
+                    needs = Some(caps);
                 }
                 _ => break,
             }
@@ -423,6 +442,7 @@ impl Parser {
             ret_type,
             requires,
             ensures,
+            needs,
             body,
             span: start.span,
         })

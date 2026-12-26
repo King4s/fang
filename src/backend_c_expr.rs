@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use crate::ast::{BinOp, Expr, ExprKind, Type, UnOp};
+use crate::ast::{BinOp, Expr, ExprKind, Span, Type, UnOp};
 use crate::backend_c::CEmitter;
 use crate::backend_c_helpers::{c_type, expr_may_have_effects, fmt_binop_c, fmt_int_lit_c, fmt_unop_c};
 
@@ -208,7 +208,7 @@ impl<'a> CEmitter<'a> {
             ExprKind::Ref { expr: inner, .. } => self.eval_expr(inner),
             ExprKind::Unary(op, inner) => {
                 let v = self.eval_expr(inner);
-                if self.runtime_checks
+                if self.needs_runtime_check(expr.span)
                     && *op == UnOp::Neg
                     && matches!(ty, Type::I64 | Type::I32 | Type::I16)
                 {
@@ -226,7 +226,7 @@ impl<'a> CEmitter<'a> {
                 }
                 fmt_unop_c(op, inner, &v, &ty)
             }
-            ExprKind::Binary(op, a, b) => self.eval_binary(op, a, b, &ty),
+            ExprKind::Binary(op, a, b) => self.eval_binary(op, a, b, &ty, expr.span),
             ExprKind::If { cond, then_branch, else_branch } => {
                 if ty == Type::Unit {
                     self.emit_if_into(cond, then_branch, else_branch.as_ref(), None, false);
@@ -249,7 +249,7 @@ impl<'a> CEmitter<'a> {
                     tmp
                 }
             }
-            ExprKind::Call { callee, args } => self.eval_call(callee, args),
+            ExprKind::Call { callee, args } => self.eval_call(callee, args, expr.span),
             ExprKind::StructLit { name, fields } => {
                 let c_sname = self.c_type_name(name);
                 let mut vals = Vec::with_capacity(fields.len());
@@ -296,7 +296,7 @@ impl<'a> CEmitter<'a> {
                     b_s
                 };
                 let i_s = self.eval_expr(index);
-                let i_use = if self.runtime_checks {
+                let i_use = if self.needs_runtime_check(expr.span) {
                     let ity = self.checked.expr_type(index).clone();
                     let itmp = self.materialize(i_s, &ity);
                     if let Some(len_s) = len_opt {
@@ -378,7 +378,7 @@ impl<'a> CEmitter<'a> {
         }
     }
 
-    fn eval_binary(&mut self, op: &BinOp, a: &Expr, b: &Expr, res_ty: &Type) -> String {
+    fn eval_binary(&mut self, op: &BinOp, a: &Expr, b: &Expr, res_ty: &Type, span: Span) -> String {
         if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) {
             let tmp = self.fresh_tmp();
             let lv = self.eval_expr(a);
@@ -422,7 +422,7 @@ impl<'a> CEmitter<'a> {
             l_raw
         };
         let r_raw = self.eval_expr(b);
-        if self.runtime_checks && lhs_ty.is_int() {
+        if self.needs_runtime_check(span) && lhs_ty.is_int() {
             if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
                 let l_tmp = self.materialize(l, &lhs_ty);
                 let r_tmp = self.materialize(r_raw, self.checked.expr_type(b));
@@ -497,10 +497,10 @@ impl<'a> CEmitter<'a> {
         }
     }
 
-    fn eval_call(&mut self, callee: &str, args: &[Expr]) -> String {
+    fn eval_call(&mut self, callee: &str, args: &[Expr], span: Span) -> String {
         if callee == "sqrt_f64" && args.len() == 1 {
             let a = self.eval_expr(&args[0]);
-            if self.runtime_checks {
+            if self.needs_runtime_check(span) {
                 let at = self.materialize(a, &Type::F64);
                 self.line(&format!("if (({}) < 0.0) {{ fprintf(stderr, \"Fang runtime error: sqrt_f64 of negative number\\n\"); abort(); }}", at));
                 return format!("sqrt({})", at);

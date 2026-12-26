@@ -394,9 +394,10 @@ fn cmd_test(args: &[String]) -> i32 {
         }
     };
 
-    let all_ok = test_results.iter().all(|(_, r)| r.is_ok());
+    let prop_results = fang::proptest::run_prop_tests(&checked);
+    let all_ok = test_results.iter().all(|(_, r)| r.is_ok()) && prop_results.iter().all(|p| p.passed);
     if json_mode {
-        let tests_json: Vec<JsonValue> = test_results
+        let mut tests_json: Vec<JsonValue> = test_results
             .into_iter()
             .map(|(n, r)| match r {
                 Ok(()) => JsonValue::obj(vec![
@@ -410,6 +411,9 @@ fn cmd_test(args: &[String]) -> i32 {
                 ]),
             })
             .collect();
+        for p in prop_results {
+            tests_json.push(p.to_json());
+        }
         println!(
             "{}",
             JsonValue::obj(vec![
@@ -428,6 +432,13 @@ fn cmd_test(args: &[String]) -> i32 {
                 Err(e) => println!("  [FAIL    ] {}: {}", name, e),
             }
         }
+        if !prop_results.is_empty() {
+            println!("Running {} #[prop_test] function(s):", prop_results.len());
+            for p in &prop_results {
+                let tag = if p.passed { "PASS    " } else { "FAIL    " };
+                println!("  [{}] {}", tag, p.format_summary());
+            }
+        }
     }
     if all_ok { 0 } else { 1 }
 }
@@ -438,6 +449,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut target = TargetSpec::Native;
     let mut release = false;
     let mut unproved = false;
+    let mut hybrid = false;
     let mut emit_rs = false;
     let mut emit_c = false;
     let mut use_c_backend = false;
@@ -492,6 +504,7 @@ fn cmd_build(args: &[String]) -> i32 {
             }
             "--release" => release = true,
             "--unproved" => unproved = true,
+            "--hybrid" => hybrid = true,
             "--emit-rs" => emit_rs = true,
             "--emit-c" => emit_c = true,
             "--emit-smt" => emit_smt = true,
@@ -517,6 +530,7 @@ fn cmd_build(args: &[String]) -> i32 {
         println!("Wrote SMT-LIB2 queries to {}", smt_path.display());
     }
 
+    let mut hybrid_spans = std::collections::HashSet::new();
     if !unproved {
         let ptr_bits = if use_wasm_backend || matches!(target, TargetSpec::Wasm32) {
             32
@@ -526,8 +540,27 @@ fn cmd_build(args: &[String]) -> i32 {
         let report = fang::verify_program_with_ptr_bits(&checked, solver, ptr_bits);
         print_report(&files, &report, false);
         if !report.is_ok() {
-            eprintln!("error: build aborted because verification failed (pass --unproved to bypass)");
-            return 1;
+            if hybrid {
+                match fang::collect_hybrid_unproved_spans(&report) {
+                    Ok(spans) => {
+                        println!(
+                            "Hybrid mode: {}/{} VCs proved; {} Unknown check(s) retained at runtime",
+                            report.proved, report.total_vcs, spans.len()
+                        );
+                        hybrid_spans = spans;
+                    }
+                    Err(refuted) => {
+                        eprintln!(
+                            "error: build aborted because {} VC(s) were refuted (hybrid mode only falls back on Unknown)",
+                            refuted.len()
+                        );
+                        return 1;
+                    }
+                }
+            } else {
+                eprintln!("error: build aborted because verification failed (pass --hybrid or --unproved to bypass)");
+                return 1;
+            }
         }
     } else {
         println!("Warning: building with --unproved (proof checks skipped, runtime checks retained)");
@@ -542,7 +575,12 @@ fn cmd_build(args: &[String]) -> i32 {
     });
     if emit_c {
         let c_path = out_path.with_extension("c");
-        let c_src = match fang::backend_c::CBackend::try_emit_source_checked(&checked, false, unproved) {
+        let c_src = match fang::backend_c::CBackend::try_emit_source_hybrid(
+            &checked,
+            false,
+            unproved,
+            hybrid_spans.clone(),
+        ) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("error: {}", e);
@@ -575,9 +613,9 @@ fn cmd_build(args: &[String]) -> i32 {
     let res = if use_wasm_backend {
         fang::backend_wasm::WasmDirectBackend.build(&checked, &opts)
     } else if use_c_backend {
-        fang::backend_c::CBackend.build(&checked, &opts)
+        fang::backend_c::CBackend.build_hybrid(&checked, &opts, hybrid_spans)
     } else {
-        RustNativeBackend.build(&checked, &opts)
+        RustNativeBackend.build_hybrid(&checked, &opts, &hybrid_spans)
     };
     match res {
         Ok(art) => {
@@ -603,6 +641,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut interp = false;
     let mut release = false;
     let mut unproved = false;
+    let mut hybrid = false;
     let mut solver = SolverMode::Builtin;
 
     let mut i = 0;
@@ -611,6 +650,7 @@ fn cmd_run(args: &[String]) -> i32 {
             "--interp" => interp = true,
             "--release" => release = true,
             "--unproved" => unproved = true,
+            "--hybrid" => hybrid = true,
             "--solver" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -638,11 +678,22 @@ fn cmd_run(args: &[String]) -> i32 {
         return 1;
     };
 
+    let mut hybrid_spans = std::collections::HashSet::new();
     if !unproved {
         let report = verify_program(&checked, solver);
         if !report.is_ok() {
-            print_report(&files, &report, false);
-            return 1;
+            if hybrid {
+                match fang::collect_hybrid_unproved_spans(&report) {
+                    Ok(spans) => hybrid_spans = spans,
+                    Err(_) => {
+                        print_report(&files, &report, false);
+                        return 1;
+                    }
+                }
+            } else {
+                print_report(&files, &report, false);
+                return 1;
+            }
         }
     }
 
@@ -675,7 +726,7 @@ fn cmd_run(args: &[String]) -> i32 {
             emit_rs: None,
             output_path: exe_path,
         };
-        let art = match RustNativeBackend.build(&checked, &opts) {
+        let art = match RustNativeBackend.build_hybrid(&checked, &opts, &hybrid_spans) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("error: {}", e);

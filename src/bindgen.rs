@@ -61,6 +61,7 @@ pub fn generate_bindings(
             f.is_pub
                 && f.name != "main"
                 && !f.attrs.test
+                && !f.attrs.prop_test
                 && f.params.iter().all(|p| p.ty.is_ffi_safe())
                 && f.ret_type.is_ffi_safe()
         })
@@ -74,6 +75,7 @@ pub fn generate_bindings(
             f.is_pub
                 && f.name != "main"
                 && !f.attrs.test
+                && !f.attrs.prop_test
                 && f.params.iter().all(|p| is_ffi_param_ok(checked, &p.ty))
                 && is_ffi_ret_ok(checked, &f.ret_type)
         })

@@ -4,6 +4,42 @@ use crate::ast::{BinOp, Block, CheckedProgram, Expr, ExprKind, MatchPattern, Stm
 use crate::interp_val::{check_bounds, eval_binary_val};
 pub use crate::interp_val::Value;
 
+/// Evaluate all `requires` preconditions of `fn_name` against concrete `Value` arguments.
+pub fn eval_requires(
+    checked: &CheckedProgram,
+    fn_name: &str,
+    args: &[Value],
+) -> Result<bool, String> {
+    let f = checked
+        .fn_map
+        .get(fn_name)
+        .ok_or_else(|| format!("unknown function '{}'", fn_name))?;
+    if f.requires.is_empty() {
+        return Ok(true);
+    }
+    let mut interp = Interp {
+        checked,
+        output: Vec::new(),
+        line_buf: String::new(),
+        steps: 0,
+        max_steps: 200_000,
+        pending_return: None,
+        pending_break: false,
+        pending_continue: false,
+        ret_enum: None,
+    };
+    let mut env = HashMap::new();
+    for (p, v) in f.params.iter().zip(args.iter()) {
+        env.insert(p.name.clone(), v.clone());
+    }
+    for req in &f.requires {
+        if !interp.eval_expr(req, &mut env)?.as_bool()? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Directly invoke a named Fang function on concrete `Value` arguments (used by `fang witness`).
 pub fn eval_call(
     checked: &CheckedProgram,

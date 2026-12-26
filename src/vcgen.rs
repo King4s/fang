@@ -33,7 +33,7 @@ pub fn generate_vcs_with_ptr_bits(
         loop_stack: Vec::new(),
     };
     for f in &checked.program.functions {
-        if f.attrs.trusted || f.attrs.unproved {
+        if f.attrs.trusted || f.attrs.unproved || f.attrs.prop_test {
             continue;
         }
         gen.verify_fn(f);
