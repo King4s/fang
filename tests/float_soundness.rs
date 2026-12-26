@@ -343,7 +343,7 @@ fn c11_and_wasm_support_f64_mod() {
         let c_file = dir.join("rem.c");
         let bin_file = dir.join("rem_bin");
         let harness = format!(
-            "{}\nint main(void) {{ double r = rem_f64(5.5, 2.0); return (r == 1.5) ? 0 : 1; }}\n",
+            "{}\nint main(void) {{ double r = __fang_fn_rem_f64(5.5, 2.0); return (r == 1.5) ? 0 : 1; }}\n",
             c_src
         );
         std::fs::write(&c_file, harness).unwrap();
