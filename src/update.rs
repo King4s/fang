@@ -583,15 +583,22 @@ pub fn install_windows_notifier(interval_mins: u32, fang_exe: &Path) -> Result<S
         fs::create_dir_all(&dir)
             .map_err(|e| format!("failed to create '{}': {}", dir.display(), e))?;
         let script_path = dir.join("fang-update-notifier.ps1");
+        let vbs_path = dir.join("fang-update-notifier.vbs");
         let exe_hint_path = dir.join("fang_exe.txt");
+        let vbs = format!(
+            "CreateObject(\"WScript.Shell\").Run \"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"\"{}\"\"\", 0, False\r\n",
+            script_path.display()
+        );
         fs::write(&script_path, WINDOWS_NOTIFIER_PS1)
             .map_err(|e| format!("failed to write notifier script '{}': {}", script_path.display(), e))?;
+        fs::write(&vbs_path, vbs)
+            .map_err(|e| format!("failed to write notifier launcher '{}': {}", vbs_path.display(), e))?;
         fs::write(&exe_hint_path, fang_exe.to_string_lossy().as_bytes())
             .map_err(|e| format!("failed to write exe path hint: {}", e))?;
 
         let tr = format!(
-            "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\"",
-            script_path.display()
+            "wscript.exe //B //Nologo \"{}\"",
+            vbs_path.display()
         );
         let interval_str = clamped.to_string();
         let out = Command::new("schtasks")
@@ -637,6 +644,7 @@ pub fn uninstall_windows_notifier() -> Result<String, String> {
             .output();
         let dir = windows_notifier_dir()?;
         let _ = fs::remove_file(dir.join("fang-update-notifier.ps1"));
+        let _ = fs::remove_file(dir.join("fang-update-notifier.vbs"));
         let _ = fs::remove_file(dir.join("dismissed_version.txt"));
         let _ = fs::remove_file(dir.join("fang_exe.txt"));
         Ok(format!("Uninstalled Windows popup update notifier '{}'", WINDOWS_TASK_NAME))
@@ -658,9 +666,13 @@ pub fn run_windows_notifier_now(test_popup: bool, fang_exe: &Path) -> Result<(),
         let script_path = dir.join("fang-update-notifier.ps1");
         fs::write(&script_path, WINDOWS_NOTIFIER_PS1)
             .map_err(|e| format!("failed to write notifier script: {}", e))?;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let mut cmd = Command::new("powershell.exe");
+        cmd.creation_flags(CREATE_NO_WINDOW);
         cmd.args([
             "-NoProfile",
+            "-NonInteractive",
             "-WindowStyle",
             "Hidden",
             "-ExecutionPolicy",
