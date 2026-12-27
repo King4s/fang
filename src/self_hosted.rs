@@ -28,7 +28,7 @@ pub fn is_valid_sha256_hex(buf: &[u8]) -> bool {
     if (buf).len() != 64usize { return false; };
     let mut i: usize = 0usize;
     while i < 64usize {
-        if (!(is_hex_digit(unsafe { *(buf).get_unchecked(i) }))) { return false; };
+        if ((((unsafe { *(buf).get_unchecked(i) }) < 48u8) || (((unsafe { *(buf).get_unchecked(i) }) > 57u8) && ((unsafe { *(buf).get_unchecked(i) }) < 65u8))) || (((unsafe { *(buf).get_unchecked(i) }) > 70u8) && ((unsafe { *(buf).get_unchecked(i) }) < 97u8))) || ((unsafe { *(buf).get_unchecked(i) }) > 102u8) { return false; };
         i = unsafe { i.unchecked_add(1usize) };
     }
     true

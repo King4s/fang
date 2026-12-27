@@ -163,6 +163,7 @@ pub(crate) struct LiftCtx {
     pub(crate) extra: Vec<Formula>,
     div_cache: HashMap<(Term, Term), (Term, Term)>,
     ite_cache: HashMap<(Formula, Term, Term), Term>,
+    selects: HashMap<Term, Vec<Term>>,
     pub(crate) has_approx: bool,
 }
 
@@ -244,7 +245,31 @@ impl LiftCtx {
                     );
                     self.lift_term(&rw)
                 }
-                _ => Term::Select(Box::new(self.lift_term(a)), Box::new(self.lift_term(j))),
+                _ => {
+                    let la = self.lift_term(a);
+                    let lj = self.lift_term(j);
+                    let sel = Term::Select(Box::new(la.clone()), Box::new(lj.clone()));
+                    let lj_sk = matches!(&lj, Term::Var(v) if v.starts_with("__sk_"));
+                    let seen = self.selects.entry(la.clone()).or_default();
+                    if !seen.contains(&lj) {
+                        for prev in seen.iter() {
+                            let prev_sk = matches!(prev, Term::Var(v) if v.starts_with("__sk_"));
+                            if lj_sk || prev_sk {
+                                self.extra.push(Formula::implies(
+                                    Formula::Eq(prev.clone(), lj.clone()),
+                                    Formula::Eq(
+                                        Term::Select(Box::new(la.clone()), Box::new(prev.clone())),
+                                        sel.clone(),
+                                    ),
+                                ));
+                            }
+                        }
+                        if seen.len() < 12 {
+                            seen.push(lj.clone());
+                        }
+                    }
+                    sel
+                }
             },
             Term::Store(a, i, v) => Term::Store(
                 Box::new(self.lift_term(a)),

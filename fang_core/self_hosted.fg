@@ -3,6 +3,9 @@
 // Certified via: fang cert fang_core/self_hosted.fg -o fang_core/self_hosted.cert.json
 
 #[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
 pub fn calver_is_newer(
     c_maj: u64,
     c_min: u64,
@@ -12,7 +15,16 @@ pub fn calver_is_newer(
     l_min: u64,
     l_pat: u64,
     l_bld: u64,
-) -> bool {
+) -> bool
+    ensures {
+        result == (
+            (l_maj > c_maj)
+            || (l_maj == c_maj && l_min > c_min)
+            || (l_maj == c_maj && l_min == c_min && l_pat > c_pat)
+            || (l_maj == c_maj && l_min == c_min && l_pat == c_pat && l_bld > c_bld)
+        )
+    }
+{
     if l_maj != c_maj {
         return l_maj > c_maj;
     }
@@ -26,8 +38,15 @@ pub fn calver_is_newer(
 }
 
 #[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
 pub fn clamp_notifier_interval(mins: u32) -> u32
-    ensures { 5 <= result && result <= 1440 }
+    ensures {
+        (mins < 5 ==> result == 5)
+        && (mins > 1440 ==> result == 1440)
+        && (mins >= 5 && mins <= 1440 ==> result == mins)
+    }
 {
     if mins < 5 {
         return 5;
@@ -39,7 +58,14 @@ pub fn clamp_notifier_interval(mins: u32) -> u32
 }
 
 #[total]
-pub fn is_hex_digit(b: u8) -> bool {
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn is_hex_digit(b: u8) -> bool
+    ensures {
+        result == ((b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F'))
+    }
+{
     let is_num = b >= b'0' && b <= b'9';
     let is_low = b >= b'a' && b <= b'f';
     let is_upp = b >= b'A' && b <= b'F';
@@ -47,8 +73,30 @@ pub fn is_hex_digit(b: u8) -> bool {
 }
 
 #[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
 pub fn is_valid_sha256_hex(buf: &[u8]) -> bool
-    ensures { result ==> buf.len() == 64 }
+    ensures {
+        result ==> (
+            buf.len() == 64
+            && forall j in 0..64 {
+                (buf[j as usize] >= 48 && buf[j as usize] <= 57)
+                || (buf[j as usize] >= 97 && buf[j as usize] <= 102)
+                || (buf[j as usize] >= 65 && buf[j as usize] <= 70)
+            }
+        )
+    }
+    ensures {
+        !result ==> (
+            buf.len() != 64
+            || !(forall j in 0..64 {
+                (buf[j as usize] >= 48 && buf[j as usize] <= 57)
+                || (buf[j as usize] >= 97 && buf[j as usize] <= 102)
+                || (buf[j as usize] >= 65 && buf[j as usize] <= 70)
+            })
+        )
+    }
 {
     if buf.len() != 64 {
         return false;
@@ -56,9 +104,16 @@ pub fn is_valid_sha256_hex(buf: &[u8]) -> bool
     let mut i: usize = 0;
     while i < 64
         invariant { i <= 64 }
+        invariant {
+            forall j in 0..i {
+                (buf[j as usize] >= 48 && buf[j as usize] <= 57)
+                || (buf[j as usize] >= 97 && buf[j as usize] <= 102)
+                || (buf[j as usize] >= 65 && buf[j as usize] <= 70)
+            }
+        }
         decreases { 64 - i }
     {
-        if !is_hex_digit(buf[i]) {
+        if buf[i] < 48 || (buf[i] > 57 && buf[i] < 65) || (buf[i] > 70 && buf[i] < 97) || buf[i] > 102 {
             return false;
         }
         i = i + 1;
@@ -67,8 +122,17 @@ pub fn is_valid_sha256_hex(buf: &[u8]) -> bool
 }
 
 #[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
 pub fn uleb128_size_u32(val: u32) -> u32
-    ensures { 1 <= result && result <= 5 }
+    ensures {
+        (val < 128 ==> result == 1)
+        && (val >= 128 && val < 16384 ==> result == 2)
+        && (val >= 16384 && val < 2097152 ==> result == 3)
+        && (val >= 2097152 && val < 268435456 ==> result == 4)
+        && (val >= 268435456 ==> result == 5)
+    }
 {
     if val < 128 {
         return 1;
@@ -86,8 +150,22 @@ pub fn uleb128_size_u32(val: u32) -> u32
 }
 
 #[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
 pub fn sleb128_size_i64(val: i64) -> u32
-    ensures { 1 <= result && result <= 10 }
+    ensures {
+        (val >= -64 && val < 64 ==> result == 1)
+        && ((val < -64 || val >= 64) && val >= -8192 && val < 8192 ==> result == 2)
+        && ((val < -8192 || val >= 8192) && val >= -1048576 && val < 1048576 ==> result == 3)
+        && ((val < -1048576 || val >= 1048576) && val >= -134217728 && val < 134217728 ==> result == 4)
+        && ((val < -134217728 || val >= 134217728) && val >= -17179869184 && val < 17179869184 ==> result == 5)
+        && ((val < -17179869184 || val >= 17179869184) && val >= -2199023255552 && val < 2199023255552 ==> result == 6)
+        && ((val < -2199023255552 || val >= 2199023255552) && val >= -281474976710656 && val < 281474976710656 ==> result == 7)
+        && ((val < -281474976710656 || val >= 281474976710656) && val >= -36028797018963968 && val < 36028797018963968 ==> result == 8)
+        && ((val < -36028797018963968 || val >= 36028797018963968) && val >= -4611686018427387904 && val < 4611686018427387904 ==> result == 9)
+        && ((val < -4611686018427387904 || val >= 4611686018427387904) ==> result == 10)
+    }
 {
     if val >= -64 && val < 64 {
         return 1;
@@ -120,9 +198,17 @@ pub fn sleb128_size_i64(val: i64) -> u32
 }
 
 #[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
 pub fn wasm_align_up_16(offset: u32) -> u32
     requires { offset <= 2147483632 }
-    ensures { result >= offset && result % 16 == 0 }
+    ensures {
+        result == ((offset + 15) / 16) * 16
+        && result >= offset
+        && result % 16 == 0
+        && result <= offset + 15
+    }
 {
     let q = offset / 16;
     let rem = offset - (q * 16);

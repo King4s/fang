@@ -1,0 +1,217 @@
+// Verified JWT (HS256) policy, base64url, framing, and constant-time comparison kernels.
+// Tested against CuKhoi/provenjwt's 165 attack tokens and 59 key sets (Apache-2.0) in tests/gauntlet_11_jwt.rs.
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn jwt_check_time_claims(
+    has_exp: bool,
+    exp: u64,
+    require_exp: bool,
+    has_nbf: bool,
+    nbf: u64,
+    now: u64,
+    leeway: u64,
+) -> bool
+    ensures {
+        result == (
+            (!require_exp || has_exp)
+            && (!has_exp || now < leeway || (now - leeway) < exp)
+            && (!has_nbf || nbf <= leeway || (nbf - leeway) <= now)
+        )
+    }
+{
+    if require_exp && !has_exp {
+        return false;
+    }
+    if has_exp && now >= leeway && (now - leeway) >= exp {
+        return false;
+    }
+    if has_nbf && nbf > leeway && (nbf - leeway) > now {
+        return false;
+    }
+    true
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn jwt_check_size_bounds(
+    token_len: usize,
+    header_b64_len: usize,
+    json_depth: usize,
+) -> bool
+    ensures {
+        result == (token_len <= 65536 && header_b64_len <= 4096 && json_depth <= 32)
+    }
+{
+    token_len <= 65536 && header_b64_len <= 4096 && json_depth <= 32
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn jwt_check_alg_and_key_policy(
+    alg_is_hs256: bool,
+    allowlist_has_hs256: bool,
+    key_is_oct_hs256: bool,
+    key_len: usize,
+    min_key_len: usize,
+    sig_ok: bool,
+) -> bool
+    ensures {
+        result == (
+            alg_is_hs256
+            && allowlist_has_hs256
+            && key_is_oct_hs256
+            && key_len >= min_key_len
+            && sig_ok
+        )
+    }
+{
+    alg_is_hs256 && allowlist_has_hs256 && key_is_oct_hs256 && key_len >= min_key_len && sig_ok
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn jwt_b64url_val(b: u8) -> u8
+    ensures {
+        (b >= b'A' && b <= b'Z' ==> result == b - b'A')
+        && (b >= b'a' && b <= b'z' ==> result == (b - b'a') + 26)
+        && (b >= b'0' && b <= b'9' ==> result == (b - b'0') + 52)
+        && (b == b'-' ==> result == 62)
+        && (b == b'_' ==> result == 63)
+        && (!(b >= b'A' && b <= b'Z') && !(b >= b'a' && b <= b'z') && !(b >= b'0' && b <= b'9') && b != b'-' && b != b'_' ==> result == 255)
+    }
+{
+    if b >= b'A' && b <= b'Z' {
+        return b - b'A';
+    }
+    if b >= b'a' && b <= b'z' {
+        return (b - b'a') + 26;
+    }
+    if b >= b'0' && b <= b'9' {
+        return (b - b'0') + 52;
+    }
+    if b == b'-' {
+        return 62;
+    }
+    if b == b'_' {
+        return 63;
+    }
+    255
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn jwt_b64url_validate(src: &[u8]) -> bool
+    requires { src.len() <= 65536 }
+    ensures { result ==> src.len() % 4 != 1 }
+{
+    let n = src.len();
+    let rem = n % 4;
+    if rem == 1 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant { i <= n }
+        decreases { n - i }
+    {
+        if jwt_b64url_val(src[i]) == 255 {
+            return false;
+        }
+        i = i + 1;
+    }
+    if n >= 1 && rem == 2 {
+        let last = jwt_b64url_val(src[n - 1]);
+        if (last & 15) != 0 {
+            return false;
+        }
+    }
+    if n >= 1 && rem == 3 {
+        let last = jwt_b64url_val(src[n - 1]);
+        if (last & 3) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn jwt_ct_eq_32(a: &[u8], b: &[u8]) -> bool
+    requires { a.len() == 32 && b.len() == 32 }
+{
+    let mut diff: u8 = 0;
+    let mut i: usize = 0;
+    while i < 32
+        invariant { i <= 32 }
+        decreases { 32 - i }
+    {
+        diff = diff | (a[i] ^ b[i]);
+        i = i + 1;
+    }
+    diff == 0
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn jwt_split_compact(tok: &[u8]) -> [usize; 3]
+    ensures { result[2] == 1 ==> tok.len() <= 65536 && result[0] > 0 && result[1] > result[0] + 1 && result[1] + 1 < tok.len() }
+{
+    let n = tok.len();
+    if n > 65536 || n < 5 {
+        return [0, 0, 0];
+    }
+    let mut dots: usize = 0;
+    let mut dot1: usize = 0;
+    let mut dot2: usize = 0;
+    let mut i: usize = 0;
+    while i < n
+        invariant {
+            i <= n
+            && (dots == 0 || (dot1 > 0 && dot1 < i))
+            && (dots < 2 || (dot2 > dot1 + 1 && dot2 < i))
+            && dots <= 2
+        }
+        decreases { n - i }
+    {
+        let ch = tok[i];
+        if ch == b'.' {
+            if dots == 0 {
+                if i == 0 {
+                    return [0, 0, 0];
+                }
+                dot1 = i;
+                dots = 1;
+            } else if dots == 1 {
+                if i <= dot1 + 1 {
+                    return [0, 0, 0];
+                }
+                dot2 = i;
+                dots = 2;
+            } else {
+                return [0, 0, 0];
+            }
+        } else if jwt_b64url_val(ch) == 255 {
+            return [0, 0, 0];
+        }
+        i = i + 1;
+    }
+    if dots == 2 && dot1 > 0 && dot2 > dot1 + 1 && dot2 + 1 < n {
+        return [dot1, dot2, 1];
+    }
+    return [0, 0, 0];
+}

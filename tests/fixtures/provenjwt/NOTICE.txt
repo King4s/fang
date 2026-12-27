@@ -1,0 +1,4 @@
+JWT Attack Corpus (tokens.jsonl, keysets.jsonl)
+Source: https://github.com/CuKhoi/provenjwt
+License: Apache-2.0
+Used unmodified as an external security test suite for Fang's verified JWT HS256 core.

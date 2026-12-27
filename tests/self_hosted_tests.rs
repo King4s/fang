@@ -2,6 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fang::audit::audit_program;
+use fang::audit_extra::{check_uniqueness, run_contract_mutations, UniquenessStatus};
 use fang::bindgen::generate_bindings;
 use fang::cert::verify_certificate;
 use fang::prover::SolverMode;
@@ -17,7 +19,26 @@ fn self_hosted_fang_kernels_verify_match_rust_and_cert() {
     let (_, checked) = check_file(fg_path).expect("self_hosted.fg should typecheck");
     let report = verify_program(&checked, SolverMode::Builtin);
     assert!(report.is_ok(), "self_hosted.fg should prove 100%, got {:?}", report.failures);
-    assert_eq!(report.total_vcs, 50);
+    assert_eq!(report.total_vcs, 65);
+
+    let audit = audit_program(&checked, SolverMode::Builtin);
+    assert!(audit.is_strict_clean(), "self_hosted.fg must pass strict audit");
+    let uniq = check_uniqueness(&checked, SolverMode::Builtin);
+    assert_eq!(uniq.len(), 7);
+    for u in &uniq {
+        assert!(
+            matches!(u.status, UniquenessStatus::OneLiner),
+            "expected OneLiner for '{}', got {:?}",
+            u.function,
+            u.status
+        );
+    }
+    let muts = run_contract_mutations(&checked, SolverMode::Builtin);
+    assert!(
+        muts.survived.is_empty(),
+        "expected 0 surviving mutants on self_hosted.fg, got {:?}",
+        muts.survived
+    );
 
     let test_results = interp::run_tests(&checked);
     assert_eq!(test_results.len(), 4);
