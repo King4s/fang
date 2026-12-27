@@ -10,6 +10,7 @@ mod backend_expr;
 pub mod backend_wasm;
 mod backend_wasm_emit;
 pub mod batch;
+pub mod bench_diff;
 pub mod bindgen;
 mod bindgen_req;
 mod bindgen_wasm;

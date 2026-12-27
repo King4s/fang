@@ -13,7 +13,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang check [file.fg] --cache --format json`
 - `fang repair <file.fg> [--apply] --format json`
 - `fang witness <file.fg> --format json`
-- `fang bench [file.fg] --format json`
+- `fang bench [file.fg] --format json` / `fang bench --compare <base.json> <head.json> [--format json]` (per-function VC profiler & regression diff)
 - `fang eval [--format json] [--record [file]] [--compare [file]]`
 - `fang loop --plan | --judge [--record] | --improve-cmd <cmd>`
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
@@ -26,7 +26,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang update [--check] [--yes] [--install-notifier [--interval-mins <n>]] [--uninstall-notifier] [--test-notify]`
 - `fang build <file.fg> --backend wasm|c|rust [--hybrid|--unproved] -o <out>` (`--hybrid` keeps runtime checks only on `Unknown` spans, fail-closed on `Refuted`)
 - `fang doctor`
-- `fang lsp` (headless stdio LSP server)
+- `fang lsp` (headless stdio LSP server with inline proof CodeLens & enriched contract hover)
 - `fang mcp` (13 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`)
 
 ## Language & Verification Features

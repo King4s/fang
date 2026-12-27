@@ -10,7 +10,7 @@
 
 **Fang** is a **100% headless, zero-GUI, zero-dependency** verified systems language built for **AI agents** across **Windows, Linux, macOS, and WebAssembly**. Inspired by [Anthropic's Rattle](https://github.com/anthropics/rattle), it lets any AI model or pipeline write, auto-repair, formally prove, certify with SHA-256, and export `.fg` modules to **C, TypeScript, JS/WASM, Python, Go, Rust, or LLM tool schemas**.
 
-> **Versioning:** Fang uses date-and-time CalVer (`YYYY.M.D+HHMM`, e.g., `2026.12.27+0155`).
+> **Versioning:** Fang uses date-and-time CalVer (`YYYY.M.D+HHMM`, e.g., `2026.12.27+0205`).
 
 ## Example
 

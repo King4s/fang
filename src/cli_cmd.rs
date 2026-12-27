@@ -20,7 +20,7 @@ USAGE:
     fang check       [file.fg] [--cache] [--format text|json] [--solver builtin|z3|auto] [--emit-smt] [--verbose]
     fang repair      <file.fg> [--apply] [--format text|json] [--solver builtin|z3|auto]
     fang witness     <file.fg> [--format text|json] [--solver builtin|z3|auto]
-    fang bench       [file.fg] [--format text|json]
+    fang bench       [file.fg] [--format text|json] | --compare <base.json> <head.json> [--format text|json]
     fang eval        [--format text|json] [--record [file]] [--compare [file]]
     fang loop        (--plan | --judge [--record] | --improve-cmd <cmd>) [--test-cmd <cmd>]
                                [--max-rounds <n>] [--patience <n>] [--budget-secs <n>]
@@ -58,7 +58,7 @@ pub fn print_subcommand_help(cmd: &str) -> bool {
         "check" => "usage: fang check [file.fg] [--cache] [--format text|json] [--solver builtin|z3|auto] [--emit-smt] [--verbose]",
         "repair" => "usage: fang repair <file.fg> [--apply] [--format text|json] [--solver builtin|z3|auto]",
         "witness" => "usage: fang witness <file.fg> [--format text|json] [--solver builtin|z3|auto]",
-        "bench" => "usage: fang bench [file.fg] [--format text|json]",
+        "bench" => "usage: fang bench [file.fg] [--format text|json]\n       fang bench --compare <base.json> <head.json> [--format text|json]",
         "eval" => "usage: fang eval [--format text|json] [--record [file]] [--compare [file]]",
         "loop" => "usage: fang loop (--plan | --judge [--record] | --improve-cmd <cmd>) [--test-cmd <cmd>] [--max-rounds <n>] [--patience <n>] [--budget-secs <n>] [--min-speedup <pct>] [--stop-on-perfect] [--git-guard] [--history <file>] [--report <file>] [--format text|json]",
         "cert" => "usage: fang cert <file.fg> [-o <cert.json>] [--solver builtin|z3|auto]\n       fang cert --verify [--reprove] [--solver builtin|z3|auto] <cert.json>",

@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
 
 use fang::json::JsonValue;
 use fang::prover::SolverMode;
@@ -287,11 +286,17 @@ pub fn cmd_witness(args: &[String]) -> i32 {
 }
 
 pub fn cmd_bench(args: &[String]) -> i32 {
-    let mut file: Option<String> = None;
+    use fang::bench_diff::{
+        bench_diff_to_json, bench_report_to_json, compare_bench_json, format_bench_diff_text,
+        format_bench_text, run_bench,
+    };
+    let mut files: Vec<String> = Vec::new();
+    let mut compare_mode = false;
     let mut json_fmt = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--compare" => compare_mode = true,
             "--format" => {
                 i += 1;
                 match args.get(i).map(|s| s.as_str()).and_then(|s| parse_format(s).ok()) {
@@ -306,56 +311,53 @@ pub fn cmd_bench(args: &[String]) -> i32 {
                 eprintln!("error: unknown flag '{}'", s);
                 return 1;
             }
-            s => file = Some(s.to_string()),
+            s => files.push(s.to_string()),
         }
         i += 1;
     }
-    let target = file.unwrap_or_else(|| "examples/v1_showcase.fg".into());
-    let t0 = Instant::now();
-    let Ok((_files, checked)) = check_file(Path::new(&target)) else {
-        eprintln!("error: failed to check '{}'", target);
-        return 1;
-    };
-    let check_ms = t0.elapsed().as_micros() as f64 / 1000.0;
-
-    let t1 = Instant::now();
-    let vcs = fang::vcgen::generate_vcs(&checked);
-    let vcgen_ms = t1.elapsed().as_micros() as f64 / 1000.0;
-
-    let t2 = Instant::now();
-    let report = verify_program(&checked, SolverMode::Builtin);
-    let prove_ms = t2.elapsed().as_micros() as f64 / 1000.0;
-
-    let cache_path = std::env::temp_dir().join(format!("fang_bench_{}.cache", std::process::id()));
-    let _ = fs::remove_file(&cache_path);
-    let _ = fang::cache::verify_program_cached(&checked, SolverMode::Builtin, &cache_path);
-    let t3 = Instant::now();
-    let (_cached_rep, cache_hits) =
-        fang::cache::verify_program_cached(&checked, SolverMode::Builtin, &cache_path);
-    let cache_ms = t3.elapsed().as_micros() as f64 / 1000.0;
-    let _ = fs::remove_file(&cache_path);
-
-    if json_fmt {
-        let doc = JsonValue::obj(vec![
-            ("file", JsonValue::Str(target)),
-            ("vcs", JsonValue::Int(vcs.len() as i64)),
-            ("proved", JsonValue::Int(report.proved as i64)),
-            ("parse_typecheck_ms", JsonValue::Str(format!("{:.3}", check_ms))),
-            ("vcgen_ms", JsonValue::Str(format!("{:.3}", vcgen_ms))),
-            ("prove_ms", JsonValue::Str(format!("{:.3}", prove_ms))),
-            ("cached_prove_ms", JsonValue::Str(format!("{:.3}", cache_ms))),
-            ("cache_hits", JsonValue::Int(cache_hits as i64)),
-        ]);
-        println!("{}", doc.to_json());
-    } else {
-        println!("Fang benchmark: {}", target);
-        println!("  VCs:             {} ({} proved)", vcs.len(), report.proved);
-        println!("  parse+typecheck: {:.3} ms", check_ms);
-        println!("  vcgen:           {:.3} ms", vcgen_ms);
-        println!("  prove (cold):    {:.3} ms", prove_ms);
-        println!("  prove (cached):  {:.3} ms ({} hits)", cache_ms, cache_hits);
+    if compare_mode {
+        if files.len() != 2 {
+            eprintln!("error: --compare expects two JSON files\nusage: fang bench --compare <base.json> <head.json> [--format text|json]");
+            return 1;
+        }
+        let Ok(base_raw) = fs::read_to_string(&files[0]) else {
+            eprintln!("error: failed to read '{}'", files[0]);
+            return 1;
+        };
+        let Ok(head_raw) = fs::read_to_string(&files[1]) else {
+            eprintln!("error: failed to read '{}'", files[1]);
+            return 1;
+        };
+        return match compare_bench_json(&base_raw, &head_raw) {
+            Ok(diff) => {
+                if json_fmt {
+                    println!("{}", bench_diff_to_json(&diff).to_json());
+                } else {
+                    print!("{}", format_bench_diff_text(&diff));
+                }
+                if diff.has_proof_regression { 1 } else { 0 }
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                1
+            }
+        };
     }
-    0
+    let target = files.first().cloned().unwrap_or_else(|| "examples/v1_showcase.fg".into());
+    match run_bench(&target) {
+        Ok(rep) => {
+            if json_fmt {
+                println!("{}", bench_report_to_json(&rep).to_json());
+            } else {
+                print!("{}", format_bench_text(&rep));
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            1
+        }
+    }
 }
 
 pub fn cmd_eval(args: &[String]) -> i32 {

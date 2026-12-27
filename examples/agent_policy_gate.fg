@@ -1,0 +1,81 @@
+// Verified AI-agent policy gate kernel (inspired by rattle-and-agent-skills & rattle-factory).
+// Compile to a fast native PreToolUse hook or export as LLM tool schema via `fang bindgen`.
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn can_write_file(was_read: bool, in_workspace: bool, is_protected: bool) -> bool
+    ensures { result == (was_read && in_workspace && !is_protected) }
+{
+    was_read && in_workspace && !is_protected
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn can_report_success(tests_ran: bool, tests_passed: bool, build_ok: bool) -> bool
+    ensures { result == (tests_ran && tests_passed && build_ok) }
+{
+    tests_ran && tests_passed && build_ok
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn can_spend_step(
+    spent_cents: u32,
+    step_cost_cents: u32,
+    max_budget_cents: u32,
+    step_count: u32,
+    max_steps: u32,
+) -> bool
+    ensures {
+        result == (
+            step_cost_cents <= max_budget_cents
+            && spent_cents <= max_budget_cents - step_cost_cents
+            && step_count < max_steps
+        )
+    }
+{
+    step_cost_cents <= max_budget_cents
+        && spent_cents <= max_budget_cents - step_cost_cents
+        && step_count < max_steps
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn can_merge_pr(
+    proofs_ok: bool,
+    audit_clean: bool,
+    human_approved: bool,
+    no_escape_hatch: bool,
+) -> bool
+    ensures { result == (proofs_ok && audit_clean && human_approved && no_escape_hatch) }
+{
+    proofs_ok && audit_clean && human_approved && no_escape_hatch
+}
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn is_safe_shell_action(
+    in_sandbox: bool,
+    has_network: bool,
+    modifies_outside_repo: bool,
+    user_confirmed: bool,
+) -> bool
+    ensures {
+        result == (
+            (in_sandbox && !has_network && !modifies_outside_repo)
+            || user_confirmed
+        )
+    }
+{
+    (in_sandbox && !has_network && !modifies_outside_repo) || user_confirmed
+}

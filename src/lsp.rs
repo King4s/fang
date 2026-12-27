@@ -36,6 +36,10 @@ pub fn run_lsp_server() -> Result<(), String> {
                                         ("textDocumentSync", JsonValue::Int(1)),
                                         ("hoverProvider", JsonValue::Bool(true)),
                                         ("documentSymbolProvider", JsonValue::Bool(true)),
+                                        (
+                                            "codeLensProvider",
+                                            JsonValue::obj(vec![("resolveProvider", JsonValue::Bool(false))]),
+                                        ),
                                     ]),
                                 ),
                                 (
@@ -124,12 +128,31 @@ pub fn run_lsp_server() -> Result<(), String> {
                         .unwrap_or(0);
                     let result = docs
                         .get(uri)
-                        .and_then(|text| hover_info(text, line + 1))
+                        .and_then(|text| compute_hover(text, line + 1))
                         .unwrap_or(JsonValue::Null);
                     let resp = JsonValue::obj(vec![
                         ("jsonrpc", JsonValue::Str("2.0".into())),
                         ("id", id),
                         ("result", result),
+                    ]);
+                    write_lsp_message(&mut writer, &resp.to_json())?;
+                }
+            }
+            "textDocument/codeLens" => {
+                if let Some(id) = id {
+                    let uri = params
+                        .and_then(|p| p.get("textDocument"))
+                        .and_then(|t| t.get("uri"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let lenses = docs
+                        .get(uri)
+                        .map(|text| compute_code_lenses(text))
+                        .unwrap_or_else(|| JsonValue::Array(Vec::new()));
+                    let resp = JsonValue::obj(vec![
+                        ("jsonrpc", JsonValue::Str("2.0".into())),
+                        ("id", id),
+                        ("result", lenses),
                     ]);
                     write_lsp_message(&mut writer, &resp.to_json())?;
                 }
@@ -254,9 +277,73 @@ fn lsp_diag(line: i64, col: i64, end_col: i64, severity: i64, code: &str, messag
     ])
 }
 
-fn hover_info(text: &str, one_based_line: usize) -> Option<JsonValue> {
+/// Compute inline LSP proof CodeLens annotations for every function in `text`.
+pub fn compute_code_lenses(text: &str) -> JsonValue {
+    let Ok(checked) = check_source(text) else {
+        return JsonValue::Array(Vec::new());
+    };
+    let report = verify_program(&checked, SolverMode::Builtin);
+    let mut lenses = Vec::new();
+    for f in &checked.program.functions {
+        let line = f.span.line.saturating_sub(1) as i64;
+        let mut tags = Vec::new();
+        if f.attrs.total { tags.push("total"); }
+        if f.attrs.pure { tags.push("pure"); }
+        if f.attrs.no_alloc { tags.push("no_alloc"); }
+        if f.attrs.no_recursion { tags.push("no_recursion"); }
+        let suffix = if tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", tags.join(", "))
+        };
+        let title = if f.attrs.prop_test {
+            "◈ #[prop_test]".to_string()
+        } else {
+            report
+                .functions
+                .iter()
+                .find(|r| r.name == f.name)
+                .map(|r| match r.status {
+                    FnStatus::Trusted => "⚠ #[trusted] axiom".to_string(),
+                    FnStatus::Unproved => "○ #[unproved]".to_string(),
+                    FnStatus::Verified => format!("✓ {}/{} VCs proved{}", r.proved, r.proved, suffix),
+                    FnStatus::Failed => format!(
+                        "✗ {}/{} VCs proved ({} failed, {} unknown){}",
+                        r.proved,
+                        r.proved + r.failed + r.unknown,
+                        r.failed,
+                        r.unknown,
+                        suffix
+                    ),
+                })
+                .unwrap_or_else(|| "○ unverified".to_string())
+        };
+        lenses.push(JsonValue::obj(vec![
+            (
+                "range",
+                JsonValue::obj(vec![
+                    ("start", JsonValue::obj(vec![("line", JsonValue::Int(line)), ("character", JsonValue::Int(0))])),
+                    ("end", JsonValue::obj(vec![("line", JsonValue::Int(line)), ("character", JsonValue::Int(f.name.len() as i64))])),
+                ]),
+            ),
+            (
+                "command",
+                JsonValue::obj(vec![
+                    ("title", JsonValue::Str(title)),
+                    ("command", JsonValue::Str("fang.verifyFunction".into())),
+                    ("arguments", JsonValue::Array(vec![JsonValue::Str(f.name.clone())])),
+                ]),
+            ),
+        ]));
+    }
+    JsonValue::Array(lenses)
+}
+
+/// Compute enriched LSP hover markdown (signature, attributes, effects, contract counts, proof status).
+pub fn compute_hover(text: &str, one_based_line: usize) -> Option<JsonValue> {
     let checked = check_source(text).ok()?;
     let report = verify_program(&checked, SolverMode::Builtin);
+    let effects = crate::effects::infer_program_effects(&checked.program);
     for f in &checked.program.functions {
         if f.span.line == one_based_line {
             let st = report
@@ -270,13 +357,31 @@ fn hover_info(text: &str, one_based_line: usize) -> Option<JsonValue> {
                     FnStatus::Unproved => "UNPROVED".into(),
                 })
                 .unwrap_or_default();
+            let mut attrs = Vec::new();
+            if f.attrs.total { attrs.push("#[total]"); }
+            if f.attrs.pure { attrs.push("#[pure]"); }
+            if f.attrs.no_alloc { attrs.push("#[no_alloc]"); }
+            if f.attrs.no_recursion { attrs.push("#[no_recursion]"); }
+            if f.attrs.prop_test { attrs.push("#[prop_test]"); }
+            if f.attrs.trusted { attrs.push("#[trusted]"); }
+            if f.attrs.unproved { attrs.push("#[unproved]"); }
+            let eff_str = effects
+                .get(&f.name)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(", "))
+                .unwrap_or_else(|| "pure".into());
             let params: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, p.ty)).collect();
+            let attr_line = if attrs.is_empty() { String::new() } else { format!("{}\n", attrs.join(" ")) };
             let md = format!(
-                "```fang\nfn {}({}) -> {}\n```\n**Fang verification**: {}",
+                "```fang\n{}fn {}({}) -> {}\n```\n**Fang verification**: {}\n**Effects**: {} · **Contracts**: {} requires, {} ensures",
+                attr_line,
                 f.name,
                 params.join(", "),
                 f.ret_type,
-                st
+                st,
+                eff_str,
+                f.requires.len(),
+                f.ensures.len()
             );
             return Some(JsonValue::obj(vec![(
                 "contents",
