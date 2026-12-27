@@ -33,6 +33,7 @@ USAGE:
     fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format text|json] [--solver builtin|z3|auto]
     fang port        (check <file.fg> <fn> <cases.jsonl> | mine <cases.jsonl> | selftest) [--format text|json]
     fang llm-eval    (list | grade <submissions.jsonl> | demo) [--solver builtin|z3|auto] [--format text|json]
+    fang rattle      (inspect | audit | check-antt | convert | emit-antt) <path> [--format text|json|sarif]
     fang batch                 Run high-throughput NDJSON batch worker on stdio
     fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
     fang explain     [file.fg] [--format text|json] [--solver builtin|z3|auto]
@@ -68,6 +69,7 @@ pub fn print_subcommand_help(cmd: &str) -> bool {
         "contract-diff" => "usage: fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format text|json] [--solver builtin|z3|auto]",
         "port" => "usage: fang port check <file.fg> <fn_name> <cases.jsonl> [--min-cases <n>] [--solver builtin|z3|auto] [--format text|json]\n       fang port mine <cases.jsonl> [--fn <name>] [--format text|json]\n       fang port selftest [--solver builtin|z3|auto] [--format text|json]",
         "llm-eval" => "usage: fang llm-eval list [--format text|json]\n       fang llm-eval grade <submissions.jsonl> [--solver builtin|z3|auto] [--format text|json]\n       fang llm-eval demo [--solver builtin|z3|auto] [--format text|json]",
+        "rattle" => "usage: fang rattle inspect <path> [--format text|json]\n       fang rattle audit <path> [--strict] [--format text|json|sarif]\n       fang rattle check-antt <path> [--antt-bin <path>] [--format text|json]\n       fang rattle convert <file.rt> [-o <out.fg>] [--specs <dir>] [--verify] [--solver builtin|z3|auto] [--format text|json]\n       fang rattle emit-antt <file.fg> [-o <out.antt>] [--module <Name>] [--format text|json]",
         "batch" => "usage: fang batch   (NDJSON verification worker on stdio)",
         "test" => "usage: fang test [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]",
         "explain" => "usage: fang explain [file.fg] [--format text|json] [--solver builtin|z3|auto]",
@@ -115,6 +117,7 @@ pub fn cmd_doctor() -> i32 {
     };
     check_tool("rustc", &["--version"], "rustc");
     check_tool("z3", &["--version"], "z3");
+    check_tool("antt", &["--version"], "antt");
     check_tool("gcc", &["--version"], "gcc");
     check_tool("clang", &["--version"], "clang");
     let targets = detect_installed_targets();

@@ -58,6 +58,7 @@ fn run_cli(args: &[String]) -> i32 {
         "run" => cli_build::cmd_run(&args[1..]),
         "port" => fang::port::cmd_port(&args[1..]),
         "llm-eval" => fang::llm_eval::cmd_llm_eval(&args[1..]),
+        "rattle" => fang::rattle_conv::cmd_rattle(&args[1..]),
         "lsp" => cli_cmd::cmd_lsp(),
         "mcp" => cli_cmd::cmd_mcp(),
         "bindgen" => cli_cmd::cmd_bindgen(&args[1..]),

@@ -41,6 +41,8 @@ pub mod proptest;
 pub mod prover;
 mod prover_lift;
 pub mod quant;
+pub mod rattle_conv;
+pub mod rattle_rt;
 pub mod repair;
 mod repair_syn;
 pub mod self_hosted;

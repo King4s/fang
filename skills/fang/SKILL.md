@@ -21,6 +21,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format json]` (semantic SMT contract regression gate)
 - `fang port check <file.fg> <fn> <cases.jsonl> [--min-cases <n>] [--format json]` / `fang port mine <cases.jsonl> [--fn <name>]` / `fang port selftest [--format json]` (anti-cheat verified porting gate, trace contract miner, 10-scenario selftest)
 - `fang llm-eval list|grade <submissions.jsonl>|demo [--format json]` (10-task LLM Verification-Gap benchmark: `compile_error`, `test_failed`, `verification_gap`, `proved`)
+- `fang rattle inspect|audit|check-antt|convert|emit-antt <path> [--strict] [--verify] [--antt-bin <path>] [--format text|json|sarif]` (Anthropic Rattle `.rt` & AnTT `.antt` parser, auditor, `antt check --no-cache` wrapper, honest `.rt`→`.fg` converter, and zero-axiom `.fg`→`.antt` spec emitter)
 - `fang batch` (high-throughput NDJSON stdio worker)
 - `fang test [file.fg] --format json` (runs `#[test]` and deterministic `#[prop_test]` with shrinking)
 - `fang explain [file.fg] --format json`

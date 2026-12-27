@@ -1,6 +1,6 @@
 # Fang Test Suite Catalog
 
-Complete catalog of all **182 Rust tests** (**14 unit tests** in [`src/lib.rs`](../src/lib.rs) + **168 integration tests** across **45 test files** in `tests/`) as of version `2026.12.27+0301`, plus the built-in CLI test suites.
+Complete catalog of all **187 Rust tests** (**14 unit tests** in [`src/lib.rs`](../src/lib.rs) + **173 integration tests** across **46 test files** in `tests/`) as of version `2026.12.27+1800`, plus the built-in CLI test suites.
 
 Live machine-readable CI test data is also published at [king4s.github.io/fang/data/test-report.json](https://king4s.github.io/fang/data/test-report.json).
 
@@ -35,7 +35,7 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
 
 ---
 
-## Integration Tests (`tests/` — 168 tests across 45 files)
+## Integration Tests (`tests/` — 173 tests across 46 files)
 
 ### 1. Core & Language Milestone Suites (62 tests across 8 files)
 
@@ -181,7 +181,7 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
   - `report8_str_field_in_struct_and_enum`
   - `report8_unproved_c11_integer_overflow_checks`
 
-### 4. Audit, Blood/Rattle Features, Porting, LLM Eval & DX (25 tests across 7 files)
+### 4. Audit, Blood/Rattle Features, Porting, LLM Eval & DX (30 tests across 8 files)
 
 - [`tests/audit_and_diff_tests.rs`](../tests/audit_and_diff_tests.rs) (4)
   - `audit_detects_trusted_unproved_assume_vacuous_and_trivial_ensures`
@@ -198,6 +198,12 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
   - `no_alloc_and_no_recursion_enforced_in_typecheck_and_audit`
   - `trojan_source_scanner_flags_bidi_and_zero_width_chars`
   - `uniqueness_couplet_flags_underspecified_and_proves_complete_contract`
+- [`tests/rattle_antt_interop_tests.rs`](../tests/rattle_antt_interop_tests.rs) (5)
+  - `rattle_audit_catches_axioms_holes_trojan_and_escape_hatches`
+  - `rattle_convert_reports_unsupported_higher_order_constructs_honestly`
+  - `rattle_convert_rt_to_fg_verifies_with_fang_smt`
+  - `rattle_emit_antt_roundtrips_and_check_antt_invokes_binary`
+  - `rattle_parses_and_audits_authentic_rt_and_antt_project`
 - [`tests/lsp_bench_and_gate_tests.rs`](../tests/lsp_bench_and_gate_tests.rs) (3)
   - `agent_policy_gate_proves_one_liners_zero_survivors_and_exports_schema`
   - `bench_per_function_and_compare_regression_detection`
