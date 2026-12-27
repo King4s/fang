@@ -35,9 +35,9 @@ USAGE:
     fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
     fang explain     [file.fg] [--format text|json] [--solver builtin|z3|auto]
     fang build       [file.fg] [-o <out>] [--backend rust|c|wasm] [--emit-c] [--release] [--target <triple>]
-                               [--hybrid|--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
+                               [--safe|--hybrid|--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]
     fang run         [file.fg] [--interp] [--release] [--hybrid|--unproved] [--solver builtin|z3|auto]
-    fang bindgen     <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>]
+    fang bindgen     <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>] [--safe|--unchecked]
     fang update      [--check] [--yes] [--force] [--repo <owner/name>] [--format text|json]
                      [--install-notifier [--interval-mins <n>]] [--uninstall-notifier]
                      [--notify-now | --test-notify]
@@ -67,9 +67,9 @@ pub fn print_subcommand_help(cmd: &str) -> bool {
         "batch" => "usage: fang batch   (NDJSON verification worker on stdio)",
         "test" => "usage: fang test [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]",
         "explain" => "usage: fang explain [file.fg] [--format text|json] [--solver builtin|z3|auto]",
-        "build" => "usage: fang build [file.fg] [-o <out>] [--backend rust|c|wasm] [--emit-c] [--release] [--target <triple>] [--hybrid|--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]",
+        "build" => "usage: fang build [file.fg] [-o <out>] [--backend rust|c|wasm] [--emit-c] [--release] [--target <triple>] [--safe|--hybrid|--unproved] [--emit-rs] [--emit-smt] [--solver builtin|z3|auto]",
         "run" => "usage: fang run [file.fg] [--interp] [--release] [--hybrid|--unproved] [--solver builtin|z3|auto]",
-        "bindgen" => "usage: fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>]",
+        "bindgen" => "usage: fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema [-o <dir>] [--safe|--unchecked]",
         "update" => "usage: fang update [--check] [--yes] [--force] [--repo <owner/name>] [--format text|json] [--install-notifier [--interval-mins <n>]] [--uninstall-notifier] [--notify-now | --test-notify]",
         "lsp" => "usage: fang lsp   (headless stdio Language Server)",
         "mcp" => "usage: fang mcp   (built-in stdio MCP server with 13 tools)",
@@ -128,6 +128,7 @@ pub fn cmd_bindgen(args: &[String]) -> i32 {
     let mut file: Option<PathBuf> = None;
     let mut lang: Option<String> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut rust_unchecked = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -140,6 +141,8 @@ pub fn cmd_bindgen(args: &[String]) -> i32 {
                 i += 1;
                 out_dir = args.get(i).map(PathBuf::from);
             }
+            "--unchecked" => rust_unchecked = true,
+            "--safe" => rust_unchecked = false,
             flag if flag.starts_with('-') => {
                 eprintln!("error: unknown flag '{}'", flag);
                 return 1;
@@ -165,7 +168,7 @@ pub fn cmd_bindgen(args: &[String]) -> i32 {
         return 1;
     }
     let out = out_dir.unwrap_or_else(|| PathBuf::from("fang_bindings"));
-    match fang::bindgen::generate_bindings(&checked, &entry, &lang, &out) {
+    match fang::bindgen::generate_bindings_with_options(&checked, &entry, &lang, &out, rust_unchecked) {
         Ok(paths) => {
             println!("Generated {} verified binding(s) for '{}':", paths.len(), lang);
             for p in paths {

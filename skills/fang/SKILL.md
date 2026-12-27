@@ -22,9 +22,9 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang batch` (high-throughput NDJSON stdio worker)
 - `fang test [file.fg] --format json` (runs `#[test]` and deterministic `#[prop_test]` with shrinking)
 - `fang explain [file.fg] --format json`
-- `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir>`
+- `fang bindgen <file.fg> --lang c|ts|js|python|go|rust|schema -o <dir> [--safe|--unchecked]` (`--lang rust` emits 100% safe, `#![forbid(unsafe_code)]`-compatible Rust by default; `--unchecked` opts in to `unsafe` check-elimination)
 - `fang update [--check] [--yes] [--install-notifier [--interval-mins <n>]] [--uninstall-notifier] [--test-notify]`
-- `fang build <file.fg> --backend wasm|c|rust [--hybrid|--unproved] -o <out>` (`--hybrid` keeps runtime checks only on `Unknown` spans, fail-closed on `Refuted`)
+- `fang build <file.fg> --backend wasm|c|rust [--safe|--hybrid|--unproved] -o <out>` (`--safe` verifies 100% and emits 0 `unsafe` blocks; `--hybrid` keeps runtime checks only on `Unknown` spans, fail-closed on `Refuted`)
 - `fang doctor`
 - `fang lsp` (headless stdio LSP server with inline proof CodeLens & enriched contract hover)
 - `fang mcp` (13 tools: `fang_check`, `fang_test`, `fang_run`, `fang_explain`, `fang_verify_fn`, `fang_stdlib_docs`, `fang_build`, `fang_repair`, `fang_witness`, `fang_cert`, `fang_bindgen`, `fang_eval`, `fang_loop`)

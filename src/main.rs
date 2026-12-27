@@ -449,6 +449,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut target = TargetSpec::Native;
     let mut release = false;
     let mut unproved = false;
+    let mut safe_rust = false;
     let mut hybrid = false;
     let mut emit_rs = false;
     let mut emit_c = false;
@@ -504,6 +505,7 @@ fn cmd_build(args: &[String]) -> i32 {
             }
             "--release" => release = true,
             "--unproved" => unproved = true,
+            "--safe" => safe_rust = true,
             "--hybrid" => hybrid = true,
             "--emit-rs" => emit_rs = true,
             "--emit-c" => emit_c = true,
@@ -606,7 +608,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let opts = CodegenOptions {
         target,
         release,
-        verified: !unproved,
+        verified: !unproved && !safe_rust,
         emit_rs: rs_path,
         output_path: out_path,
     };
@@ -641,6 +643,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut interp = false;
     let mut release = false;
     let mut unproved = false;
+    let mut safe_rust = false;
     let mut hybrid = false;
     let mut solver = SolverMode::Builtin;
 
@@ -650,6 +653,7 @@ fn cmd_run(args: &[String]) -> i32 {
             "--interp" => interp = true,
             "--release" => release = true,
             "--unproved" => unproved = true,
+            "--safe" => safe_rust = true,
             "--hybrid" => hybrid = true,
             "--solver" => {
                 i += 1;
@@ -722,7 +726,7 @@ fn cmd_run(args: &[String]) -> i32 {
         let opts = CodegenOptions {
             target,
             release,
-            verified: !unproved,
+            verified: !unproved && !safe_rust,
             emit_rs: None,
             output_path: exe_path,
         };

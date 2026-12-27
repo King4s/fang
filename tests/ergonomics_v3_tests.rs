@@ -217,3 +217,96 @@ fn test_nested_and_tail_expr() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rust_bindgen_is_safe_forbid_unsafe_by_default_and_supports_unchecked_opt_in() {
+    use fang::bindgen::generate_bindings;
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let src = "\
+#[total]
+pub fn safe_add_and_pick(buf: &[u8], a: u32, b: u32) -> u32
+    requires { buf.len() >= 1 && a <= 1000 && b <= 1000 }
+    ensures { result <= 2255 }
+{
+    (buf[0] as u32) + (a + b)
+}
+
+fn main() {
+    let data = b\"A\";
+    println(safe_add_and_pick(&data, 10, 20));
+}
+";
+    let checked = check_source(src).expect("typecheck safe bindgen sample");
+    let report = verify_program(&checked, SolverMode::Builtin);
+    assert!(report.is_ok(), "verify failed: {:?}", report.failures);
+
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("fang_safe_bindgen_{}", nanos));
+    fs::create_dir_all(&dir).unwrap();
+
+    // 1. Default `generate_bindings(..., "rust", ...)` emits 100% safe Rust (0 unsafe blocks).
+    let safe_dir = dir.join("safe");
+    let safe_files =
+        generate_bindings(&checked, Path::new("safe_mod.fg"), "rust", &safe_dir).expect("bindgen safe");
+    let safe_rs = fs::read_to_string(&safe_files[0]).unwrap();
+    assert!(!safe_rs.contains("unsafe {"), "default Rust bindgen must not emit unsafe:\n{}", safe_rs);
+    assert!(!safe_rs.contains("unused_unsafe"), "safe Rust bindgen should not allow unused_unsafe:\n{}", safe_rs);
+
+    let forbid_rs = dir.join("forbid_mod.rs");
+    fs::write(&forbid_rs, format!("#![forbid(unsafe_code)]\n{}", safe_rs)).unwrap();
+    let lib_out = Command::new("rustc")
+        .args(["--edition=2021", "--crate-type=lib", "-D", "warnings", "-o"])
+        .arg(dir.join("libforbid_mod.rlib"))
+        .arg(&forbid_rs)
+        .output()
+        .expect("rustc forbid(unsafe_code)");
+    assert!(
+        lib_out.status.success(),
+        "rustc #![forbid(unsafe_code)] -D warnings failed:\n{}\nsource:\n{}",
+        String::from_utf8_lossy(&lib_out.stderr),
+        safe_rs
+    );
+
+    // 2. Explicit `--unchecked` opt-in keeps check-eliminated unsafe Rust.
+    let unchk_dir = dir.join("unchecked");
+    let unchk_files = fang::bindgen::generate_bindings_with_options(
+        &checked,
+        Path::new("safe_mod.fg"),
+        "rust",
+        &unchk_dir,
+        true,
+    )
+    .expect("bindgen unchecked");
+    let unchk_rs = fs::read_to_string(&unchk_files[0]).unwrap();
+    assert!(unchk_rs.contains("unchecked_add"), "unchecked opt-in should emit unchecked_add:\n{}", unchk_rs);
+    assert!(unchk_rs.contains("get_unchecked"), "unchecked opt-in should emit get_unchecked:\n{}", unchk_rs);
+
+    // 3. CLI `fang bindgen --lang rust --unchecked` and `fang build --safe --emit-rs`.
+    let fg_path = dir.join("cli_safe.fg");
+    fs::write(&fg_path, src).unwrap();
+    let fang_exe = env!("CARGO_BIN_EXE_fang");
+
+    let cli_out_dir = dir.join("cli_unchk");
+    let cli_unchk = Command::new(fang_exe)
+        .args(["bindgen", fg_path.to_str().unwrap(), "--lang", "rust", "--unchecked", "-o", cli_out_dir.to_str().unwrap()])
+        .output()
+        .expect("cli bindgen --unchecked");
+    assert!(cli_unchk.status.success(), "cli bindgen --unchecked failed: {}", String::from_utf8_lossy(&cli_unchk.stderr));
+    let cli_rs = fs::read_to_string(cli_out_dir.join("cli_safe.rs")).unwrap();
+    assert!(cli_rs.contains("unchecked_add"));
+
+    let exe_out = dir.join(if cfg!(windows) { "cli_safe.exe" } else { "cli_safe" });
+    let build_safe = Command::new(fang_exe)
+        .args(["build", fg_path.to_str().unwrap(), "--safe", "--emit-rs", "-o", exe_out.to_str().unwrap()])
+        .output()
+        .expect("cli build --safe");
+    assert!(build_safe.status.success(), "cli build --safe failed:\n{}\n{}", String::from_utf8_lossy(&build_safe.stdout), String::from_utf8_lossy(&build_safe.stderr));
+    let emitted = fs::read_to_string(dir.join("cli_safe.generated.rs")).unwrap();
+    assert!(!emitted.contains("unsafe {"), "fang build --safe must emit 0 unsafe blocks:\n{}", emitted);
+
+    let _ = fs::remove_dir_all(&dir);
+}

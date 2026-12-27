@@ -57,6 +57,10 @@ fn self_hosted_fang_kernels_verify_match_rust_and_cert() {
         committed.replace("\r\n", "\n"),
         "src/self_hosted.rs must match `fang bindgen fang_core/self_hosted.fg --lang rust`"
     );
+    assert!(
+        !committed.contains("unsafe {"),
+        "default Rust bindgen output src/self_hosted.rs must contain 0 unsafe blocks"
+    );
 
     let cert_json = fs::read_to_string("fang_core/self_hosted.cert.json").expect("read cert file");
     let cert_res = verify_certificate(&cert_json).expect("verify cert");
