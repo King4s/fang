@@ -31,6 +31,8 @@ USAGE:
     fang audit       [file.fg] [--strict] [--uniqueness] [--mutate] [--no-alloc] [--no-recursion]
                                [--baseline <file>] [--write-baseline <file>] [--format text|json|sarif] [--solver builtin|z3|auto]
     fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format text|json] [--solver builtin|z3|auto]
+    fang port        (check <file.fg> <fn> <cases.jsonl> | mine <cases.jsonl> | selftest) [--format text|json]
+    fang llm-eval    (list | grade <submissions.jsonl> | demo) [--solver builtin|z3|auto] [--format text|json]
     fang batch                 Run high-throughput NDJSON batch worker on stdio
     fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
     fang explain     [file.fg] [--format text|json] [--solver builtin|z3|auto]
@@ -64,6 +66,8 @@ pub fn print_subcommand_help(cmd: &str) -> bool {
         "cert" => "usage: fang cert <file.fg> [-o <cert.json>] [--solver builtin|z3|auto]\n       fang cert --verify [--reprove] [--solver builtin|z3|auto] <cert.json>",
         "audit" => "usage: fang audit [file.fg] [--strict] [--uniqueness] [--mutate] [--no-alloc] [--no-recursion] [--baseline <file>] [--write-baseline <file>] [--format text|json|sarif] [--solver builtin|z3|auto]",
         "contract-diff" => "usage: fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format text|json] [--solver builtin|z3|auto]",
+        "port" => "usage: fang port check <file.fg> <fn_name> <cases.jsonl> [--min-cases <n>] [--solver builtin|z3|auto] [--format text|json]\n       fang port mine <cases.jsonl> [--fn <name>] [--format text|json]\n       fang port selftest [--solver builtin|z3|auto] [--format text|json]",
+        "llm-eval" => "usage: fang llm-eval list [--format text|json]\n       fang llm-eval grade <submissions.jsonl> [--solver builtin|z3|auto] [--format text|json]\n       fang llm-eval demo [--solver builtin|z3|auto] [--format text|json]",
         "batch" => "usage: fang batch   (NDJSON verification worker on stdio)",
         "test" => "usage: fang test [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]",
         "explain" => "usage: fang explain [file.fg] [--format text|json] [--solver builtin|z3|auto]",
