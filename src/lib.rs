@@ -1,5 +1,7 @@
 pub mod ast;
 pub mod audit;
+pub mod audit_extra;
+pub mod audit_sarif;
 pub mod backend;
 pub mod backend_c;
 mod backend_c_expr;

@@ -367,7 +367,44 @@ fn gen_value(
     }
 }
 
-fn fmt_value(v: &Value) -> String {
+/// Deterministically sample up to `count` valid input vectors satisfying `f.requires`.
+/// Returns an empty `Vec` if any parameter type is not supported by the generator.
+pub(crate) fn sample_valid_inputs(
+    checked: &CheckedProgram,
+    f: &Function,
+    count: usize,
+) -> Vec<Vec<Value>> {
+    let supported = f.params.iter().all(|p| {
+        p.ty.is_int()
+            || matches!(p.ty, Type::Bool | Type::F64)
+            || matches!(&p.ty, Type::Slice(inner) | Type::Array(inner, _) if inner.is_int() || matches!(**inner, Type::Bool | Type::F64))
+    });
+    if !supported || count == 0 {
+        return Vec::new();
+    }
+    let bounds = extract_param_bounds(&f.requires);
+    let mut rng = Rng(DEFAULT_SEED ^ (f.name.len() as u64).wrapping_mul(0x9E37));
+    let mut samples = Vec::new();
+    let max_attempts = count.saturating_mul(12);
+    let mut attempt = 0usize;
+    while samples.len() < count && attempt < max_attempts {
+        let args: Vec<Value> = f
+            .params
+            .iter()
+            .map(|p| {
+                let pb = bounds.get(&p.name).copied().unwrap_or((None, None));
+                gen_value(&p.ty, pb, attempt, &mut rng)
+            })
+            .collect();
+        attempt += 1;
+        if let Ok(true) = eval_requires(checked, &f.name, &args) {
+            samples.push(args);
+        }
+    }
+    samples
+}
+
+pub(crate) fn fmt_value(v: &Value) -> String {
     match v {
         Value::Int(n) => n.to_string(),
         Value::Float(x) => format!("{}", x),

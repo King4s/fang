@@ -266,6 +266,8 @@ impl Parser {
                 "test" => attrs.test = true,
                 "prop_test" => attrs.prop_test = true,
                 "pure" => attrs.pure = true,
+                "no_alloc" => attrs.no_alloc = true,
+                "no_recursion" => attrs.no_recursion = true,
                 _ => {
                     return Err(Diagnostic::error(
                         "E0105",

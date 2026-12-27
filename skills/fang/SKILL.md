@@ -17,7 +17,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - `fang eval [--format json] [--record [file]] [--compare [file]]`
 - `fang loop --plan | --judge [--record] | --improve-cmd <cmd>`
 - `fang cert <file.fg> -o <cert.json>` / `fang cert --verify <cert.json>`
-- `fang audit [file.fg] [--strict] [--format json]` (TCB escape hatches, vacuous `requires`, trivial `ensures`, contract coverage)
+- `fang audit [file.fg] [--strict] [--uniqueness] [--mutate] [--no-alloc] [--no-recursion] [--baseline <f>] [--write-baseline <f>] [--format text|json|sarif]` (TCB escape hatches, vacuous `requires`, trivial `ensures`, Couplet uniqueness, contract mutation testing, Trojan Source scan, alloc/recursion gates, baseline & SARIF v2.1.0)
 - `fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format json]` (semantic SMT contract regression gate)
 - `fang batch` (high-throughput NDJSON stdio worker)
 - `fang test [file.fg] --format json` (runs `#[test]` and deterministic `#[prop_test]` with shrinking)
@@ -37,7 +37,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - Embedded stdlib (13 modules): `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg` (incl. `slice_starts_with`, `slice_eq`, `count_byte`), `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`, `std/encoding.fg`, `std/fixed.fg`, `std/crc.fg` (incl. `crc32_ieee`)
 - Self-hosted verified kernels: `fang_core/self_hosted.fg` -> `src/self_hosted.rs` (certified with `fang_core/self_hosted.cert.json`)
 - Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)
-- Effect/capability checking: `#[pure]` and `needs { io, fs }` (transitive across call graph, `E0270`/`E0271`, enforced in `fang audit --strict`)
+- Effect/capability/safety checking: `#[pure]`, `needs { io, fs }`, `#[no_alloc]`, and `#[no_recursion]` (transitive across call graph, `E0270`–`E0273`, enforced in `fang audit`)
 - Property-based testing: `#[prop_test]` functions run 200 deterministic boundary-biased cases filtered by `requires` and shrink counterexamples automatically
 - Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift/mask bounds, exact `(x * m) / k` & `(x * m) % k`, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection
 - Auto-repair v4: iterative precondition synthesis, loop-counter `invariant` synthesis, casts, reverse sub, compound `while` decreases, and caller preconditions

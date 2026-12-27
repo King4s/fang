@@ -302,6 +302,8 @@ pub struct FnAttrs {
     pub test: bool,
     pub prop_test: bool,
     pub pure: bool,
+    pub no_alloc: bool,
+    pub no_recursion: bool,
 }
 
 #[derive(Debug, Clone)]

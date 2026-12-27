@@ -619,25 +619,38 @@ pub fn cmd_loop(args: &[String]) -> i32 {
 }
 
 pub fn cmd_audit(args: &[String]) -> i32 {
+    use fang::audit_sarif::{
+        audit_to_sarif, extended_audit_to_json, format_extended_audit_text, load_baseline_ids,
+        run_extended_audit, save_baseline_ids, AuditFormat, AuditOptions,
+    };
     let mut file: Option<std::path::PathBuf> = None;
-    let mut strict = false;
-    let mut json_fmt = false;
-    let mut solver = SolverMode::Builtin;
+    let mut opts = AuditOptions {
+        strict: false, uniqueness: false, mutate: false, no_alloc: false, no_recursion: false,
+        format: AuditFormat::Text, solver: SolverMode::Builtin, baseline: None, write_baseline: None,
+    };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--strict" => strict = true,
+            "--strict" => opts.strict = true,
+            "--uniqueness" => opts.uniqueness = true,
+            "--mutate" => opts.mutate = true,
+            "--no-alloc" => opts.no_alloc = true,
+            "--no-recursion" => opts.no_recursion = true,
+            "--baseline" => { i += 1; opts.baseline = args.get(i).map(std::path::PathBuf::from); }
+            "--write-baseline" => { i += 1; opts.write_baseline = args.get(i).map(std::path::PathBuf::from); }
             "--format" => {
                 i += 1;
-                match args.get(i).map(|s| s.as_str()).and_then(|s| parse_format(s).ok()) {
-                    Some(fmt) => json_fmt = fmt,
-                    None => { eprintln!("error: --format expects 'text' or 'json'"); return 1; }
-                }
+                opts.format = match args.get(i).map(|s| s.as_str()) {
+                    Some("text") => AuditFormat::Text,
+                    Some("json") => AuditFormat::Json,
+                    Some("sarif") => AuditFormat::Sarif,
+                    _ => { eprintln!("error: --format expects 'text', 'json', or 'sarif'"); return 1; }
+                };
             }
             "--solver" => {
                 i += 1;
                 match args.get(i).map(|s| parse_solver(s)) {
-                    Some(Ok(m)) => solver = m,
+                    Some(Ok(m)) => opts.solver = m,
                     Some(Err(e)) => { eprintln!("error: {}", e); return 1; }
                     None => { eprintln!("error: missing value for --solver"); return 1; }
                 }
@@ -647,15 +660,28 @@ pub fn cmd_audit(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let Ok((_, _, checked)) = load_checked(file.as_deref(), json_fmt) else { return 1; };
-    let rep = fang::audit::audit_program(&checked, solver);
-    if json_fmt {
-        println!("{}", rep.to_json().to_json());
-    } else {
-        print!("{}", fang::audit::format_audit_text(&rep));
+    let json_mode = opts.format != AuditFormat::Text;
+    let Ok((_, files, checked)) = load_checked(file.as_deref(), json_mode) else { return 1; };
+    let baseline_ids = match opts.baseline.as_deref() {
+        Some(p) => match load_baseline_ids(p) {
+            Ok(ids) => Some(ids),
+            Err(e) => { eprintln!("error: {}", e); return 1; }
+        },
+        None => None,
+    };
+    let rep = run_extended_audit(&files, &checked, &opts, baseline_ids.as_ref());
+    if let Some(wp) = opts.write_baseline.as_deref() {
+        if let Err(e) = save_baseline_ids(wp, &rep.all_findings) {
+            eprintln!("error: {}", e);
+            return 1;
+        }
     }
-    let ok = if strict { rep.is_strict_clean() } else { rep.is_clean() };
-    if ok { 0 } else { 1 }
+    match opts.format {
+        AuditFormat::Text => print!("{}", format_extended_audit_text(&rep)),
+        AuditFormat::Json => println!("{}", extended_audit_to_json(&rep).to_json()),
+        AuditFormat::Sarif => println!("{}", audit_to_sarif(&rep).to_json()),
+    }
+    if opts.write_baseline.is_some() || rep.is_ok() { 0 } else { 1 }
 }
 
 pub fn cmd_contract_diff(args: &[String]) -> i32 {

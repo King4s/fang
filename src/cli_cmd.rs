@@ -28,7 +28,8 @@ USAGE:
                                [--history <file>] [--report <file>] [--format text|json]
     fang cert        <file.fg> [-o <cert.json>] [--solver builtin|z3|auto]
     fang cert        --verify [--reprove] [--solver builtin|z3|auto] <cert.json>
-    fang audit       [file.fg] [--strict] [--format text|json] [--solver builtin|z3|auto]
+    fang audit       [file.fg] [--strict] [--uniqueness] [--mutate] [--no-alloc] [--no-recursion]
+                               [--baseline <file>] [--write-baseline <file>] [--format text|json|sarif] [--solver builtin|z3|auto]
     fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format text|json] [--solver builtin|z3|auto]
     fang batch                 Run high-throughput NDJSON batch worker on stdio
     fang test        [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]
@@ -61,7 +62,7 @@ pub fn print_subcommand_help(cmd: &str) -> bool {
         "eval" => "usage: fang eval [--format text|json] [--record [file]] [--compare [file]]",
         "loop" => "usage: fang loop (--plan | --judge [--record] | --improve-cmd <cmd>) [--test-cmd <cmd>] [--max-rounds <n>] [--patience <n>] [--budget-secs <n>] [--min-speedup <pct>] [--stop-on-perfect] [--git-guard] [--history <file>] [--report <file>] [--format text|json]",
         "cert" => "usage: fang cert <file.fg> [-o <cert.json>] [--solver builtin|z3|auto]\n       fang cert --verify [--reprove] [--solver builtin|z3|auto] <cert.json>",
-        "audit" => "usage: fang audit [file.fg] [--strict] [--format text|json] [--solver builtin|z3|auto]",
+        "audit" => "usage: fang audit [file.fg] [--strict] [--uniqueness] [--mutate] [--no-alloc] [--no-recursion] [--baseline <file>] [--write-baseline <file>] [--format text|json|sarif] [--solver builtin|z3|auto]",
         "contract-diff" => "usage: fang contract-diff <old.fg> <new.fg> [--fail-on-regression] [--format text|json] [--solver builtin|z3|auto]",
         "batch" => "usage: fang batch   (NDJSON verification worker on stdio)",
         "test" => "usage: fang test [file.fg] [--interp] [--format text|json] [--solver builtin|z3|auto]",
