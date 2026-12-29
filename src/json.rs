@@ -9,6 +9,7 @@ pub enum JsonValue {
     Null,
     Bool(bool),
     Int(i64),
+    Float(f64),
     Str(String),
     Array(Vec<JsonValue>),
     Object(Vec<(String, JsonValue)>),
@@ -45,6 +46,14 @@ impl JsonValue {
         }
     }
 
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            JsonValue::Float(f) => Some(*f),
+            JsonValue::Int(n) => Some(*n as f64),
+            _ => None,
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let mut out = String::new();
         self.write_json(&mut out);
@@ -56,6 +65,13 @@ impl JsonValue {
             JsonValue::Null => out.push_str("null"),
             JsonValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             JsonValue::Int(n) => out.push_str(&n.to_string()),
+            JsonValue::Float(f) => {
+                if f.is_finite() {
+                    out.push_str(&format!("{:?}", f));
+                } else {
+                    out.push_str("null");
+                }
+            }
             JsonValue::Str(s) => write_json_str(s, out),
             JsonValue::Array(items) => {
                 out.push('[');
@@ -171,8 +187,12 @@ impl<'a> JsonParser<'a> {
         if self.peek() == Some(b'.') {
             is_float = true;
             self.pos += 1;
+            let frac_start = self.pos;
             while matches!(self.peek(), Some(b'0'..=b'9')) {
                 self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err("expected digit after decimal point in JSON number".into());
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
@@ -181,8 +201,12 @@ impl<'a> JsonParser<'a> {
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
+            let exp_start = self.pos;
             while matches!(self.peek(), Some(b'0'..=b'9')) {
                 self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err("expected digit in exponent of JSON number".into());
             }
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos])
@@ -191,7 +215,10 @@ impl<'a> JsonParser<'a> {
             let f = s
                 .parse::<f64>()
                 .map_err(|_| format!("invalid number '{}'", s))?;
-            return Ok(JsonValue::Int(f as i64));
+            if !f.is_finite() {
+                return Err(format!("non-finite number '{}'", s));
+            }
+            return Ok(JsonValue::Float(f));
         }
         let n = s
             .parse::<i64>()
@@ -229,11 +256,33 @@ impl<'a> JsonParser<'a> {
                                 .map_err(|_| "invalid \\u escape")?;
                             let code = u32::from_str_radix(hex, 16)
                                 .map_err(|_| "invalid \\u hex")?;
-                            if let Some(ch) = char::from_u32(code) {
-                                let mut enc = [0u8; 4];
-                                buf.extend_from_slice(ch.encode_utf8(&mut enc).as_bytes());
-                            }
                             self.pos += 4;
+                            let ch = if (0xD800..=0xDBFF).contains(&code) {
+                                if self.pos + 6 > self.bytes.len()
+                                    || self.bytes[self.pos] != b'\\'
+                                    || self.bytes[self.pos + 1] != b'u'
+                                {
+                                    return Err("unpaired UTF-16 high surrogate in JSON string".into());
+                                }
+                                let lo_hex = std::str::from_utf8(&self.bytes[self.pos + 2..self.pos + 6])
+                                    .map_err(|_| "invalid \\u escape")?;
+                                let lo = u32::from_str_radix(lo_hex, 16)
+                                    .map_err(|_| "invalid \\u hex")?;
+                                if !(0xDC00..=0xDFFF).contains(&lo) {
+                                    return Err("invalid UTF-16 low surrogate in JSON string".into());
+                                }
+                                self.pos += 6;
+                                let cp = 0x10000 + (((code - 0xD800) << 10) | (lo - 0xDC00));
+                                char::from_u32(cp)
+                                    .ok_or_else(|| "invalid Unicode scalar value in surrogate pair".to_string())?
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                return Err("unpaired UTF-16 low surrogate in JSON string".into());
+                            } else {
+                                char::from_u32(code)
+                                    .ok_or_else(|| format!("invalid Unicode scalar value U+{:04X}", code))?
+                            };
+                            let mut enc = [0u8; 4];
+                            buf.extend_from_slice(ch.encode_utf8(&mut enc).as_bytes());
                         }
                         other => return Err(format!("unknown JSON escape '\\{}'", other as char)),
                     }

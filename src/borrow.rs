@@ -276,7 +276,6 @@ impl<'a> BorrowChecker<'a> {
                 let base = self.moved.clone();
                 let base_term = self.terminated;
 
-                self.terminated = base_term;
                 self.check_block(then_branch);
                 let then_moved = self.moved.clone();
                 let then_term = self.terminated;

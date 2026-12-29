@@ -1,5 +1,6 @@
 use std::fs;
 
+use crate::ast::Type;
 use crate::audit::audit_program;
 use crate::audit_extra::scan_trojan_source;
 use crate::interp::{eval_call, eval_requires, Value};
@@ -57,10 +58,9 @@ impl PortCheckReport {
     }
 
     pub fn format_text(&self) -> String {
-        let status = if self.passed { "PASS" } else { "FAIL" };
         let mut s = format!(
             "Fang Port Gate [{}]: fn '{}' ({}/{} VCs proved, {}/{} cases passed, min={})\n",
-            status, self.fn_name, self.proved_vcs, self.total_vcs, self.cases_passed, self.cases_total, self.min_cases
+            if self.passed { "PASS" } else { "FAIL" }, self.fn_name, self.proved_vcs, self.total_vcs, self.cases_passed, self.cases_total, self.min_cases
         );
         for e in &self.compile_errors { s.push_str(&format!("  [COMPILE] {}\n", e)); }
         for c in &self.cheat_reasons { s.push_str(&format!("  [CHEAT  ] {}\n", c)); }
@@ -150,17 +150,47 @@ impl PortSelftestReport {
 pub fn json_to_value(j: &JsonValue) -> Result<Value, String> {
     match j {
         JsonValue::Int(n) => Ok(Value::Int(*n as i128)),
+        JsonValue::Float(f) => Ok(Value::Float(*f)),
         JsonValue::Bool(b) => Ok(Value::Bool(*b)),
         JsonValue::Str(s) => Ok(Value::Str(s.clone())),
         JsonValue::Null => Ok(Value::Unit),
         JsonValue::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(json_to_value(item)?);
-            }
+            for item in items { out.push(json_to_value(item)?); }
             Ok(Value::Array(out))
         }
         JsonValue::Object(_) => Err("object values are not supported in port JSONL cases".into()),
+    }
+}
+
+fn validate_value_for_type(val: &Value, ty: &Type) -> Result<(), String> {
+    let check_range = |v: &Value, lo: i128, hi: i128, label: &str| match v {
+        Value::Int(n) if *n >= lo && *n <= hi => Ok(()),
+        Value::Int(n) => Err(format!("integer {} out of range for {}", n, label)),
+        other => Err(format!("expected {} integer, got {}", label, format_val(other))),
+    };
+    match ty {
+        Type::U8 => check_range(val, 0, u8::MAX as i128, "u8"),
+        Type::U16 => check_range(val, 0, u16::MAX as i128, "u16"),
+        Type::U32 => check_range(val, 0, u32::MAX as i128, "u32"),
+        Type::U64 | Type::Usize => check_range(val, 0, u64::MAX as i128, "u64/usize"),
+        Type::I16 => check_range(val, i16::MIN as i128, i16::MAX as i128, "i16"),
+        Type::I32 => check_range(val, i32::MIN as i128, i32::MAX as i128, "i32"),
+        Type::I64 => check_range(val, i64::MIN as i128, i64::MAX as i128, "i64"),
+        Type::F64 => match val { Value::Float(f) if f.is_finite() => Ok(()), Value::Int(_) => Ok(()), other => Err(format!("expected finite f64, got {}", format_val(other))) },
+        Type::Bool => matches!(val, Value::Bool(_)).then_some(()).ok_or_else(|| format!("expected bool, got {}", format_val(val))),
+        Type::Str | Type::String => matches!(val, Value::Str(_)).then_some(()).ok_or_else(|| format!("expected str, got {}", format_val(val))),
+        Type::Unit => matches!(val, Value::Unit).then_some(()).ok_or_else(|| format!("expected unit, got {}", format_val(val))),
+        Type::Slice(inner) | Type::MutSlice(inner) | Type::Vec(inner) => match val {
+            Value::Array(items) => items.iter().try_for_each(|it| validate_value_for_type(it, inner)),
+            other => Err(format!("expected array, got {}", format_val(other))),
+        },
+        Type::Array(inner, n) => match val {
+            Value::Array(items) if items.len() == *n => items.iter().try_for_each(|it| validate_value_for_type(it, inner)),
+            Value::Array(items) => Err(format!("expected array of length {}, got {}", n, items.len())),
+            other => Err(format!("expected array, got {}", format_val(other))),
+        },
+        _ => Ok(()),
     }
 }
 
@@ -241,61 +271,37 @@ pub fn port_check_source(
 
     let checked = match check_source(source) {
         Ok(c) => c,
-        Err(diags) => {
-            for d in diags {
-                rep.compile_errors.push(format!("{}: {}", d.code, d.message));
-            }
-            return rep;
-        }
+        Err(diags) => { for d in diags { rep.compile_errors.push(format!("{}: {}", d.code, d.message)); } return rep; }
     };
-
-    let Some(target_fn) = checked.fn_map.get(fn_name) else {
-        rep.compile_errors.push(format!("function '{}' not found", fn_name));
-        return rep;
-    };
-
+    let Some(target_fn) = checked.fn_map.get(fn_name) else { rep.compile_errors.push(format!("function '{}' not found", fn_name)); return rep; };
     let audit = audit_program(&checked, solver);
-    if !audit.trusted_fns.is_empty() {
-        rep.cheat_reasons.push(format!("#[trusted] escape hatch: {}", audit.trusted_fns.join(", ")));
-    }
-    if !audit.unproved_fns.is_empty() {
-        rep.cheat_reasons.push(format!("#[unproved] escape hatch: {}", audit.unproved_fns.join(", ")));
-    }
+    if !audit.trusted_fns.is_empty() { rep.cheat_reasons.push(format!("#[trusted] escape hatch: {}", audit.trusted_fns.join(", "))); }
+    if !audit.unproved_fns.is_empty() { rep.cheat_reasons.push(format!("#[unproved] escape hatch: {}", audit.unproved_fns.join(", "))); }
     if !audit.assume_sites.is_empty() {
-        let sites: Vec<String> = audit
-            .assume_sites
-            .iter()
-            .map(|a| format!("{}:{}:{}", a.function, a.line, a.col))
-            .collect();
+        let sites: Vec<String> = audit.assume_sites.iter().map(|a| format!("{}:{}:{}", a.function, a.line, a.col)).collect();
         rep.cheat_reasons.push(format!("assume escape hatch: {}", sites.join(", ")));
     }
-    if !audit.vacuous_requires.is_empty() {
-        rep.cheat_reasons.push(format!("vacuous requires: {}", audit.vacuous_requires.join(", ")));
-    }
-    if !audit.trivial_ensures.is_empty() {
-        rep.cheat_reasons.push(format!("trivial ensures: {}", audit.trivial_ensures.join(", ")));
-    }
-    if target_fn.ensures.is_empty() {
-        rep.cheat_reasons.push(format!("target function '{}' is missing ensures contract", fn_name));
-    }
-    if !target_fn.attrs.total {
-        rep.cheat_reasons.push(format!("target function '{}' must be #[total]", fn_name));
-    }
-
+    if !audit.vacuous_requires.is_empty() { rep.cheat_reasons.push(format!("vacuous requires: {}", audit.vacuous_requires.join(", "))); }
+    if !audit.trivial_ensures.is_empty() { rep.cheat_reasons.push(format!("trivial ensures: {}", audit.trivial_ensures.join(", "))); }
+    if target_fn.ensures.is_empty() { rep.cheat_reasons.push(format!("target function '{}' is missing ensures contract", fn_name)); }
+    if !target_fn.attrs.total { rep.cheat_reasons.push(format!("target function '{}' must be #[total]", fn_name)); }
     let vrep = verify_program(&checked, solver);
-    rep.proved_vcs = vrep.proved;
-    rep.total_vcs = vrep.total_vcs;
-    rep.verified = vrep.is_ok();
-
-    if cases.len() < min_cases {
-        rep.cheat_reasons.push(format!(
-            "insufficient test cases: got {}, require at least {}",
-            cases.len(),
-            min_cases
-        ));
-    }
+    rep.proved_vcs = vrep.proved; rep.total_vcs = vrep.total_vcs; rep.verified = vrep.is_ok();
+    if cases.len() < min_cases { rep.cheat_reasons.push(format!("insufficient test cases: got {}, require at least {}", cases.len(), min_cases)); }
 
     for (idx, case) in cases.iter().enumerate() {
+        if case.args.len() != target_fn.params.len() {
+            rep.case_failures.push(CaseFailure { index: idx, reason: format!("expected {} arg(s), got {}", target_fn.params.len(), case.args.len()) });
+            continue;
+        }
+        if let Some((pi, err)) = target_fn.params.iter().zip(&case.args).enumerate().find_map(|(pi, (p, a))| validate_value_for_type(a, &p.ty).err().map(|e| (pi, e))) {
+            rep.case_failures.push(CaseFailure { index: idx, reason: format!("arg #{}: {}", pi, err) });
+            continue;
+        }
+        if let Err(err) = validate_value_for_type(&case.expected, &target_fn.ret_type) {
+            rep.case_failures.push(CaseFailure { index: idx, reason: format!("expected value: {}", err) });
+            continue;
+        }
         match eval_requires(&checked, fn_name, &case.args) {
             Ok(true) => {}
             Ok(false) => {

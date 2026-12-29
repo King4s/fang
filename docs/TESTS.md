@@ -1,6 +1,6 @@
 # Fang Test Suite Catalog
 
-Complete catalog of all **187 Rust tests** (**14 unit tests** in [`src/lib.rs`](../src/lib.rs) + **173 integration tests** across **46 test files** in `tests/`) as of version `2026.12.27+1800`, plus the built-in CLI test suites.
+Complete catalog of all **190 Rust tests** (**14 unit tests** in [`src/lib.rs`](../src/lib.rs) + **176 integration tests** across **47 test files** in `tests/`) as of version `2026.12.29+1123`, plus the built-in CLI test suites.
 
 Live machine-readable CI test data is also published at [king4s.github.io/fang/data/test-report.json](https://king4s.github.io/fang/data/test-report.json).
 
@@ -35,7 +35,7 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
 
 ---
 
-## Integration Tests (`tests/` — 173 tests across 46 files)
+## Integration Tests (`tests/` — 176 tests across 47 files)
 
 ### 1. Core & Language Milestone Suites (62 tests across 8 files)
 
@@ -124,7 +124,7 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
 - [`tests/gauntlet_10_fuzz2000.rs`](../tests/gauntlet_10_fuzz2000.rs) (1): `stage10_differential_soundness_fuzz_2000_programs`
 - [`tests/gauntlet_11_jwt.rs`](../tests/gauntlet_11_jwt.rs) (2): `gauntlet_11_jwt_core_proves_and_passes_strict_audit`, `gauntlet_11_provenjwt_165_tokens_and_59_keysets`
 
-### 3. Soundness, Fuzzers & Independent Audit Regressions — Reports 1–8 (43 tests across 11 files)
+### 3. Soundness, Fuzzers & Independent Audit Regressions — Reports 1–9 (46 tests across 12 files)
 
 - [`tests/adversarial_soundness.rs`](../tests/adversarial_soundness.rs) (3)
   - `adversarial_ensures_differential_fuzz`
@@ -180,6 +180,10 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
   - `report8_operand_evaluation_order_proved_and_unproved`
   - `report8_str_field_in_struct_and_enum`
   - `report8_unproved_c11_integer_overflow_checks`
+- [`tests/report9_soundness.rs`](../tests/report9_soundness.rs) (3)
+  - `report9_borrow_if_branch_termination_semantics`
+  - `report9_json_and_mcp_preserve_escaped_unicode_surrogate_pairs`
+  - `report9_port_check_rejects_fractional_args_and_expectations`
 
 ### 4. Audit, Blood/Rattle Features, Porting, LLM Eval & DX (30 tests across 8 files)
 

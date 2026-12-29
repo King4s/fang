@@ -23,6 +23,7 @@ AUDIT_HISTORY = [
     ("Report 6", 5, "Statement-hoisting C11 backend and 200-program fuzzer", "Fixed (2026.12.25+2330)", "tests/report6_c11_soundness.rs"),
     ("Report 7", 6, "C11 u64 range, %.17g, --unproved checks, naming, ordering, struct/enum eq", "Fixed (2026.12.25+2345)", "tests/report7_c11_soundness.rs"),
     ("Report 8", 7, "C11 operand eval order, --unproved integer overflow, full symbol prefixing, bindgen --lang c validation, &'static str fields", "Fixed (2026.12.26+1319)", "tests/report8_c11_soundness.rs"),
+    ("Report 9", 8, "JsonValue::Float / port check fractional rejection, UTF-16 surrogate pairs in JSON/MCP, borrow.rs Clippy almost_swapped fix", "Fixed (2026.12.29+1123)", "tests/report9_soundness.rs"),
 ]
 
 
