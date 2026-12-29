@@ -1,6 +1,6 @@
 # Fang Test Suite Catalog
 
-Complete catalog of all **190 Rust tests** (**14 unit tests** in [`src/lib.rs`](../src/lib.rs) + **176 integration tests** across **47 test files** in `tests/`) as of version `2026.12.29+1123`, plus the built-in CLI test suites.
+Complete catalog of all **196 Rust tests** (**14 unit tests** in [`src/lib.rs`](../src/lib.rs) + **182 integration tests** across **49 test files** in `tests/`) as of version `2026.12.29+1223`, plus the built-in CLI test suites.
 
 Live machine-readable CI test data is also published at [king4s.github.io/fang/data/test-report.json](https://king4s.github.io/fang/data/test-report.json).
 
@@ -35,9 +35,9 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
 
 ---
 
-## Integration Tests (`tests/` — 176 tests across 47 files)
+## Integration Tests (`tests/` — 182 tests across 49 files)
 
-### 1. Core & Language Milestone Suites (62 tests across 8 files)
+### 1. Core & Language Milestone Suites (68 tests across 10 files)
 
 - [`tests/integration_tests.rs`](../tests/integration_tests.rs) (14)
   - `failing_demo_is_rejected`
@@ -109,6 +109,14 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
   - `rust_bindgen_is_safe_forbid_unsafe_by_default_and_supports_unchecked_opt_in`
   - `rust_bindgen_nested_while_in_if_and_bare_unsafe_tail_expr`
   - `unsigned_shr_and_bitand_bounds_prove_cleanly`
+- [`tests/issue2_pack2_tests.rs`](../tests/issue2_pack2_tests.rs) (3)
+  - `issue2_idea6_old_in_ensures`
+  - `issue2_idea7_recursive_decreases_sum_and_gcd`
+  - `issue2_idea8_exists_quantifier_goal_and_premise`
+- [`tests/issue2_pack3_tests.rs`](../tests/issue2_pack3_tests.rs) (3)
+  - `issue2_alpha_renaming_shadowing_parity`
+  - `issue2_idea10_generic_functions_verify_and_run`
+  - `issue2_idea9_general_mut_ref_scalar_and_struct`
 
 ### 2. Systems Gauntlet — Stages 1–11 (12 tests across 11 files)
 

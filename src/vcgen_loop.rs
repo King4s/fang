@@ -254,7 +254,7 @@ fn block_has_break(block: &Block) -> bool {
         match stmt {
             Stmt::Break(_) => return true,
             Stmt::Continue(_) => {}
-            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } => {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::FieldAssign { value, .. } | Stmt::DerefAssign { value, .. } => {
                 if expr_has_break(value) {
                     return true;
                 }
@@ -329,8 +329,9 @@ fn expr_has_break(expr: &Expr) -> bool {
         ExprKind::ArrayLit(elems) => elems.iter().any(expr_has_break),
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_has_break(e)),
         ExprKind::EnumLit { payload, .. } => payload.as_ref().is_some_and(|p| expr_has_break(p)),
-        ExprKind::Forall { lo, hi, body, .. } => {
+        ExprKind::Forall { lo, hi, body, .. } | ExprKind::Exists { lo, hi, body, .. } => {
             expr_has_break(lo) || expr_has_break(hi) || expr_has_break(body)
         }
+        ExprKind::Old(inner) | ExprKind::Deref(inner) => expr_has_break(inner),
     }
 }

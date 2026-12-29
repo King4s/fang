@@ -166,6 +166,7 @@ impl<'a> BorrowChecker<'a> {
                 self.terminated = true;
             }
             Stmt::Assert { .. } | Stmt::Assume { .. } => {}
+            Stmt::DerefAssign { value, .. } => self.check_expr(value, false),
         }
     }
 
@@ -190,7 +191,7 @@ impl<'a> BorrowChecker<'a> {
                 let mut shared_borrowed: HashSet<String> = HashSet::new();
                 for (i, a) in args.iter().enumerate() {
                     let param_ty = fn_def.as_ref().and_then(|f| f.params.get(i)).map(|p| &p.ty);
-                    let is_mut_slice = matches!(param_ty, Some(Type::MutSlice(_)));
+                    let is_mut_slice = matches!(param_ty, Some(Type::MutSlice(_) | Type::MutRef(_)));
                     let is_shared_borrow = matches!(param_ty, Some(Type::Slice(_)))
                         || matches!(&a.kind, ExprKind::Ref { mutable: false, .. });
                     let is_owned_param = param_ty.is_some_and(|t| self.is_move_ty(t));
@@ -410,7 +411,7 @@ fn collect_referenced_in_block(block: &Block, shadowed: &HashSet<String>, out: &
                 collect_referenced_vars(index, &local, out);
                 collect_referenced_vars(value, &local, out);
             }
-            Stmt::FieldAssign { target, value, .. } => {
+            Stmt::FieldAssign { target, value, .. } | Stmt::DerefAssign { target, value, .. } => {
                 if !local.contains(target) {
                     out.insert(target.clone());
                 }
@@ -490,13 +491,14 @@ fn collect_referenced_vars(expr: &Expr, shadowed: &HashSet<String>, out: &mut Ha
             }
         }
         ExprKind::EnumLit { payload: Some(p), .. } => collect_referenced_vars(p, shadowed, out),
-        ExprKind::Forall { var, lo, hi, body } => {
+        ExprKind::Forall { var, lo, hi, body } | ExprKind::Exists { var, lo, hi, body } => {
             collect_referenced_vars(lo, shadowed, out);
             collect_referenced_vars(hi, shadowed, out);
             let mut inner = shadowed.clone();
             inner.insert(var.clone());
             collect_referenced_vars(body, &inner, out);
         }
+        ExprKind::Old(inner) | ExprKind::Deref(inner) => collect_referenced_vars(inner, shadowed, out),
         _ => {}
     }
 }

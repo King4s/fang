@@ -24,12 +24,9 @@ impl<'a> RustEmitter<'a> {
                 }
             }
             ExprKind::Ref { mutable, expr: inner } => {
-                if *mutable {
-                    format!("&mut {}", self.fmt_expr(inner))
-                } else {
-                    format!("&{}", self.fmt_expr(inner))
-                }
+                if *mutable { format!("&mut {}", self.fmt_expr(inner)) } else { format!("&{}", self.fmt_expr(inner)) }
             }
+            ExprKind::Deref(inner) => format!("(*({}))", self.fmt_expr(inner)),
             ExprKind::Var(name) => name.clone(),
             ExprKind::Result => "result".into(),
             ExprKind::Unary(op, inner) => match op {
@@ -114,7 +111,7 @@ impl<'a> RustEmitter<'a> {
                 }
                 format!("match {} {{ {} }}", sc, parts.join(", "))
             }
-            ExprKind::Forall { .. } => "true".into(),
+            ExprKind::Forall { .. } | ExprKind::Exists { .. } | ExprKind::Old(_) => "true".into(),
             ExprKind::Call { callee, args } => {
                 match callee.as_str() {
                     "read_i64" => return "__fang_read_i64()".into(),
@@ -154,6 +151,9 @@ impl<'a> RustEmitter<'a> {
                     let param_ty = fn_def.and_then(|f| f.params.get(i)).map(|p| &p.ty);
                     match (param_ty, arg_ty) {
                         (Some(Type::MutSlice(_)), Type::Array(_, _) | Type::Vec(_)) => {
+                            formatted.push(format!("&mut {}", s));
+                        }
+                        (Some(Type::MutRef(_)), at) if !matches!(at, Type::MutRef(_)) => {
                             formatted.push(format!("&mut {}", s));
                         }
                         (Some(Type::Slice(_)), Type::Array(_, _) | Type::Vec(_)) => {
@@ -265,6 +265,9 @@ impl<'a> RustEmitter<'a> {
                 Stmt::FieldAssign { target, field, value, .. } => {
                     parts.push(format!("{}.{} = {};", target, field, self.fmt_expr(value)));
                 }
+                Stmt::DerefAssign { target, value, .. } => {
+                    parts.push(format!("*{} = {};", target, self.fmt_expr(value)));
+                }
                 Stmt::Return { value, .. } => match value {
                     Some(e) => parts.push(format!("return {};", self.fmt_expr(e))),
                     None => parts.push("return;".into()),
@@ -369,6 +372,7 @@ pub(crate) fn rust_type(ty: &Type) -> String {
         Type::Unit => "()".into(),
         Type::Slice(t) => format!("&[{}]", rust_type(t)),
         Type::MutSlice(t) => format!("&mut [{}]", rust_type(t)),
+        Type::MutRef(t) => format!("&mut {}", rust_type(t)),
         Type::Array(t, n) => format!("[{}; {}]", rust_type(t), n),
         Type::Vec(t) => format!("Vec<{}>", rust_type(t)),
         Type::Struct(name) | Type::Enum(name) => name.clone(),
@@ -378,7 +382,7 @@ pub(crate) fn rust_type(ty: &Type) -> String {
 
 pub(crate) fn expr_uses_spec(expr: &Expr, checked: &CheckedProgram) -> bool {
     match &expr.kind {
-        ExprKind::Forall { .. } => true,
+        ExprKind::Forall { .. } | ExprKind::Exists { .. } | ExprKind::Old(_) => true,
         ExprKind::Call { callee, args } => {
             checked.spec_map.contains_key(callee) || args.iter().any(|a| expr_uses_spec(a, checked))
         }

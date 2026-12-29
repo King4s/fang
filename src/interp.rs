@@ -176,17 +176,19 @@ impl<'a> Interp<'a> {
         self.pending_return = prev_ret;
         self.pending_break = prev_brk;
         self.pending_continue = prev_cnt;
-        // Copy back mutated &mut slice arguments into caller environment
         for (p, aexpr) in f.params.iter().zip(arg_exprs.iter()) {
-            if matches!(p.ty, Type::MutSlice(_)) {
-                let target = match &aexpr.kind {
-                    ExprKind::Ref { expr, .. } => &expr.kind,
-                    other => other,
-                };
-                if let ExprKind::Var(caller_var) = target {
-                    if let Some(updated) = env.get(&p.name) {
-                        caller_env.insert(caller_var.clone(), updated.clone());
+            if matches!(p.ty, Type::MutSlice(_) | Type::MutRef(_)) {
+                let target = match &aexpr.kind { ExprKind::Ref { expr, .. } => &expr.kind, other => other };
+                match target {
+                    ExprKind::Var(caller_var) => {
+                        if let Some(updated) = env.get(&p.name) { caller_env.insert(caller_var.clone(), updated.clone()); }
                     }
+                    ExprKind::FieldAccess { base, field } => {
+                        if let (ExprKind::Var(root), Some(updated)) = (&base.kind, env.get(&p.name)) {
+                            if let Some(Value::Struct(map)) = caller_env.get_mut(root) { map.insert(field.clone(), updated.clone()); }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -275,23 +277,19 @@ impl<'a> Interp<'a> {
                         other => return Err(format!("cannot index-assign {:?}", other)),
                     }
                 }
-                Stmt::FieldAssign {
-                    target,
-                    field,
-                    value,
-                    ..
-                } => {
+                Stmt::FieldAssign { target, field, value, .. } => {
                     let val = self.eval_expr(value, env)?;
                     if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
-                    let st = env
-                        .get_mut(target)
-                        .ok_or_else(|| format!("unbound variable '{}'", target))?;
+                    let st = env.get_mut(target).ok_or_else(|| format!("unbound variable '{}'", target))?;
                     match st {
-                        Value::Struct(map) => {
-                            map.insert(field.clone(), val);
-                        }
+                        Value::Struct(map) => { map.insert(field.clone(), val); }
                         other => return Err(format!("cannot field-assign {:?}", other)),
                     }
+                }
+                Stmt::DerefAssign { target, value, .. } => {
+                    let val = self.eval_expr(value, env)?;
+                    if let Some(fl) = self.take_pending_flow() { return Ok(fl); }
+                    env.insert(target.clone(), val);
                 }
                 Stmt::For {
                     var,
@@ -392,7 +390,7 @@ impl<'a> Interp<'a> {
             ExprKind::ByteStr(bytes) => Ok(Value::Array(
                 bytes.iter().map(|&b| Value::Int(b as i128)).collect(),
             )),
-            ExprKind::Ref { expr: inner, .. } => self.eval_expr(inner, env),
+            ExprKind::Ref { expr: inner, .. } | ExprKind::Deref(inner) => self.eval_expr(inner, env),
             ExprKind::Var(name) => env
                 .get(name)
                 .cloned()
@@ -661,7 +659,7 @@ impl<'a> Interp<'a> {
                 }
                 Err(format!("non-exhaustive match on {}::{}", en, var))
             }
-            ExprKind::Forall { .. } => Ok(Value::Bool(true)),
+            ExprKind::Forall { .. } | ExprKind::Exists { .. } | ExprKind::Old(_) => Ok(Value::Bool(true)),
             ExprKind::Index { base, index } => {
                 let bv = self.eval_expr(base, env)?;
                 if self.has_pending_flow() { return Ok(Value::Unit); }

@@ -205,7 +205,16 @@ impl<'a> CEmitter<'a> {
             ExprKind::BoolLit(b) => b.to_string(),
             ExprKind::StrLit(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
             ExprKind::Var(n) => self.lookup_var(n),
-            ExprKind::Ref { expr: inner, .. } => self.eval_expr(inner),
+            ExprKind::Ref { mutable, expr: inner } => {
+                let is_mref = matches!(ty, Type::MutRef(_));
+                let s = self.eval_expr(inner);
+                if *mutable && is_mref && !matches!(self.checked.expr_type(inner), Type::MutRef(_)) {
+                    format!("(&({}))", s)
+                } else {
+                    s
+                }
+            }
+            ExprKind::Deref(inner) => format!("(*({}))", self.eval_expr(inner)),
             ExprKind::Unary(op, inner) => {
                 let v = self.eval_expr(inner);
                 if self.needs_runtime_check(expr.span)
@@ -314,11 +323,15 @@ impl<'a> CEmitter<'a> {
             }
             ExprKind::FieldAccess { base, field } => {
                 let bty = self.checked.expr_type(base).clone();
-                let cf = match bty {
-                    Type::Struct(sname) => self.c_field_name(&sname, field),
-                    _ => format!("__fang_f_{}", field),
+                let (cf, sep) = match bty {
+                    Type::Struct(sname) => (self.c_field_name(&sname, field), "."),
+                    Type::MutRef(inner) => match *inner {
+                        Type::Struct(sname) => (self.c_field_name(&sname, field), "->"),
+                        _ => (format!("__fang_f_{}", field), "->"),
+                    },
+                    _ => (format!("__fang_f_{}", field), "."),
                 };
-                format!("({}).{}", self.eval_expr(base), cf)
+                format!("({}){}{}", self.eval_expr(base), sep, cf)
             }
             ExprKind::Cast { expr: inner, ty: target } => {
                 format!("(({})({}))", c_type(target), self.eval_expr(inner))
@@ -367,8 +380,8 @@ impl<'a> CEmitter<'a> {
                 self.errors.push("'?' operator is not supported by the C11 backend".into());
                 "0".into()
             }
-            ExprKind::Forall { .. } => {
-                self.errors.push("'forall' is not supported by the C11 backend".into());
+            ExprKind::Forall { .. } | ExprKind::Exists { .. } | ExprKind::Old(_) => {
+                self.errors.push("spec-only expression is not supported by the C11 backend".into());
                 "0".into()
             }
             ExprKind::Result => {
@@ -546,6 +559,10 @@ impl<'a> CEmitter<'a> {
                 let (ptr, len) = self.eval_slice_arg(a);
                 c_args.push(ptr);
                 c_args.push(len);
+            } else if matches!(pty, Some(Type::MutRef(_))) && !matches!(self.checked.expr_type(a), Type::MutRef(_)) {
+                let inner_e = match &a.kind { ExprKind::Ref { expr: e, .. } => e.as_ref(), _ => a };
+                let s = self.eval_expr(inner_e);
+                c_args.push(format!("(&({}))", s));
             } else {
                 let s = self.eval_expr(a);
                 if expr_may_have_effects(a) || later_fx {

@@ -8,8 +8,10 @@ Fang is a statically typed, Rust-like systems language designed for AI agents an
 
 - **Primitive scalar types:** `i64`, `u64`, `i32`, `u32`, `i16`, `u16`, `u8`, `usize`, `f64`, `bool`, `()`.
 - **String & sequence types:** `&str`, `String`, `[T; N]`, `&[T]`, `&mut [T]`, `Vec<T>`, byte-string literals (`b"..."`) and byte-char literals (`b'x'`).
-- **User-defined & generic types:** `struct`, `enum`, monomorphized generics (including `Option<T>`, `Result<T, E>` with `?` early-return propagation), exhaustive `match`, and top-level `const` declarations.
-- **Control flow:** `if`/`else`, `while`, `for i in start..end`, `for item in slice`, `break`, `continue`, `return`, references (`&expr` / `&mut expr`).
+- **User-defined & generic types:** `struct`, `enum`, monomorphized generic functions (`fn f<T>(...)`), structs, and enums (including `Option<T>`, `Result<T, E>` with `?` early-return propagation), exhaustive `match`, and top-level `const` declarations.
+- **Control flow & references:** `if`/`else`, `while`, `for i in start..end`, `for item in slice`, `break`, `continue`, `return`, shared/mutable slice references, and general `&mut T` references (`*p = val`, field mutation via `&mut Struct`, borrow-checked against aliasing and immutability).
+- **Specifications & termination:** `requires`, `ensures` (including `old(expr)` pre-state references), `invariant`, `forall` and `exists i in lo..hi { body }` quantifiers, and `decreases { ... }` on both `while` loops and recursive `#[total]` functions.
+- **Hygiene (`src/ast_visit.rs`, `src/alpha_rename.rs`):** Exhaustive immutable/mutable AST visitors and post-typecheck unique alpha-renaming of shadowed local bindings (`<name>__s<N>`), keeping parameters, top-level constants, and first bindings untouched.
 - **Mixed-integer spec typing:** Inside `requires`/`ensures`/`invariant`/`assert { ... }`, mixed integer widths are permitted without manual casts for cleaner specifications.
 - **Static vs runtime assertions:** `assert { expr };` is checked statically by the SMT prover; `assert!(cond);`, `assert_eq!(a, b);`, and `test_assert(cond);` execute at runtime inside `fang test` and `rustc --test`.
 - **Ownership & borrow checking (`src/borrow.rs`):** Detects use-after-move (`E0260`) and mutable aliasing (`E0261`) on owned/mutable bindings.
@@ -75,7 +77,7 @@ All independent audits reported by **Tomasz Brodzikowski (`@tomasznonspam-sketch
 | Report 1 | (pre-issue) | IEEE-754 `f64` soundness bugs | Fixed + locked in `tests/float_soundness.rs` (`2026.12.25+2035`) |
 | Report 2 | (pre-issue) | 16 integer/array VC generation false proofs (`Fang-raport-2`) | Fixed + locked in `tests/raport2_soundness.rs` (`2026.12.25+2125`) |
 | Report 3 | [#1](https://github.com/King4s/fang/issues/1) | 9 harder false proofs, 32-bit WASM `usize`, FFI `requires`, `cert --reprove` | Fixed + locked in `tests/report3_soundness.rs` (`2026.12.25+2215`) |
-| Suggestions | [#2](https://github.com/King4s/fang/issues/2) | Improvements and feature ideas | Open |
+| Suggestions | [#2](https://github.com/King4s/fang/issues/2) | Improvements and feature ideas (Ideas 1–14, AST visitor, alpha-renaming, `old`, `decreases`, `exists`, `&mut T`, generic fns) | Closed (`2026.12.29+1223`) |
 | Report 4 | [#3](https://github.com/King4s/fang/issues/3) | 8 assignment-order / `str_len` / `Vec` field push / FFI range bugs | Fixed + locked in `tests/report4_soundness.rs` (`2026.12.25+2235`) |
 | Report 5 | [#4](https://github.com/King4s/fang/issues/4) | Interpreter `break`/`continue`, FFI wrappers, borrow parity (0 false proofs in ~10k trials) | Fixed + locked in `tests/report5_soundness.rs` (`2026.12.25+2315`) |
 | Report 6 | [#5](https://github.com/King4s/fang/issues/5) | Statement-hoisting C11 backend + 200-program fuzzer | Fixed + locked in `tests/report6_c11_soundness.rs` (`2026.12.25+2330`) |

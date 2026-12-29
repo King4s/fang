@@ -288,6 +288,10 @@ pub fn collect_modified_vars(checked: &CheckedProgram, block: &Block, out: &mut 
             | Stmt::Expr(expr) => {
                 collect_modified_in_expr(checked, expr, out);
             }
+            Stmt::DerefAssign { target, value, .. } => {
+                out.insert(target.clone());
+                collect_modified_in_expr(checked, value, out);
+            }
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
@@ -306,6 +310,7 @@ pub(crate) fn collect_modified_in_expr(checked: &CheckedProgram, expr: &Expr, ou
         | ExprKind::Var(_)
         | ExprKind::Result => {}
         ExprKind::Unary(_, inner)
+        | ExprKind::Deref(inner)
         | ExprKind::Len(inner)
         | ExprKind::Try(inner)
         | ExprKind::Cast { expr: inner, .. }
@@ -350,7 +355,7 @@ pub(crate) fn collect_modified_in_expr(checked: &CheckedProgram, expr: &Expr, ou
             for (i, a) in args.iter().enumerate() {
                 if fn_def
                     .and_then(|f| f.params.get(i))
-                    .is_some_and(|p| matches!(p.ty, Type::MutSlice(_)))
+                    .is_some_and(|p| matches!(p.ty, Type::MutSlice(_) | Type::MutRef(_)))
                 {
                     if let Some(name) = extract_root_var(a) {
                         out.insert(name);
@@ -385,10 +390,11 @@ pub(crate) fn collect_modified_in_expr(checked: &CheckedProgram, expr: &Expr, ou
                 collect_modified_in_expr(checked, p, out);
             }
         }
-        ExprKind::Forall { lo, hi, body, .. } => {
+        ExprKind::Forall { lo, hi, body, .. } | ExprKind::Exists { lo, hi, body, .. } => {
             collect_modified_in_expr(checked, lo, out);
             collect_modified_in_expr(checked, hi, out);
             collect_modified_in_expr(checked, body, out);
         }
+        ExprKind::Old(inner) => collect_modified_in_expr(checked, inner, out),
     }
 }

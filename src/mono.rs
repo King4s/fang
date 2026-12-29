@@ -5,6 +5,7 @@ use crate::ast::{Block, EnumDef, EnumVariant, Expr, ExprKind, FieldDef, Function
 /// Monomorphize generic `struct` and `enum` definitions (e.g. `Option<i64>` -> `Option__i64`,
 /// `Result<i64, i64>` -> `Result__i64__i64`) so backend, VCGen, and prover stay concrete.
 pub fn monomorphize(program: &mut Program) {
+    crate::mono_fn::monomorphize_functions(program);
     if !program.structs.iter().any(|s| !s.type_params.is_empty())
         && !program.enums.iter().any(|e| !e.type_params.is_empty())
     {
@@ -60,6 +61,9 @@ pub fn monomorphize(program: &mut Program) {
         }
         for ens in &mut f.ensures {
             rewrite_expr(ens, &generic_structs, &generic_enums, &mut inst_structs, &mut inst_enums, &mut seen, &mut enum_aliases, &mut var_aliases, &fn_ret_types);
+        }
+        if let Some(dec) = &mut f.decreases {
+            rewrite_expr(dec, &generic_structs, &generic_enums, &mut inst_structs, &mut inst_enums, &mut seen, &mut enum_aliases, &mut var_aliases, &fn_ret_types);
         }
     }
 
@@ -122,6 +126,7 @@ fn type_mangle_part(ty: &Type) -> String {
         Type::Unit => "unit".into(),
         Type::Slice(t) => format!("slice_{}", type_mangle_part(t)),
         Type::MutSlice(t) => format!("mslice_{}", type_mangle_part(t)),
+        Type::MutRef(t) => format!("mref_{}", type_mangle_part(t)),
         Type::Array(t, n) => format!("arr{}_{}", n, type_mangle_part(t)),
         Type::Vec(t) => format!("vec_{}", type_mangle_part(t)),
         Type::Struct(n) | Type::Enum(n) => n.clone(),
@@ -158,6 +163,7 @@ fn subst_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
         Type::Struct(n) | Type::Enum(n) => map.get(n).cloned().unwrap_or_else(|| ty.clone()),
         Type::Slice(inner) => Type::Slice(Box::new(subst_type(inner, map))),
         Type::MutSlice(inner) => Type::MutSlice(Box::new(subst_type(inner, map))),
+        Type::MutRef(inner) => Type::MutRef(Box::new(subst_type(inner, map))),
         Type::Array(inner, n) => Type::Array(Box::new(subst_type(inner, map)), *n),
         Type::Vec(inner) => Type::Vec(Box::new(subst_type(inner, map))),
         Type::Generic(name, args) => Type::Generic(
@@ -177,7 +183,7 @@ fn instantiate_type(
     seen: &mut HashSet<String>,
 ) {
     match ty {
-        Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) | Type::Vec(inner) => {
+        Type::Slice(inner) | Type::MutSlice(inner) | Type::MutRef(inner) | Type::Array(inner, _) | Type::Vec(inner) => {
             instantiate_type(inner, g_structs, g_enums, inst_structs, inst_enums, seen);
         }
         Type::Generic(name, args) => {
@@ -263,7 +269,7 @@ fn rewrite_block(
                 }
                 rewrite_expr(value, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
             }
-            Stmt::Assign { value, .. } | Stmt::IndexAssign { value, .. } | Stmt::FieldAssign { value, .. } => {
+            Stmt::Assign { value, .. } | Stmt::IndexAssign { value, .. } | Stmt::FieldAssign { value, .. } | Stmt::DerefAssign { value, .. } => {
                 rewrite_expr(value, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
             }
             Stmt::For { start, end, invariants, body, .. } => {
@@ -387,10 +393,13 @@ fn rewrite_expr(
                 rewrite_expr(e, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
             }
         }
-        ExprKind::Forall { lo, hi, body, .. } => {
+        ExprKind::Forall { lo, hi, body, .. } | ExprKind::Exists { lo, hi, body, .. } => {
             rewrite_expr(lo, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
             rewrite_expr(hi, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
             rewrite_expr(body, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
+        }
+        ExprKind::Old(inner) => {
+            rewrite_expr(inner, g_structs, g_enums, inst_structs, inst_enums, seen, aliases, var_aliases, fn_ret_types);
         }
         _ => {}
     }

@@ -34,10 +34,20 @@ impl TypeChecker {
                 if *mutable {
                     if let ExprKind::Var(name) = &inner.kind {
                         if let Some(b) = self.lookup(name) {
-                            if !b.mutable && !matches!(b.ty, Type::MutSlice(_)) {
+                            if !b.mutable && !matches!(b.ty, Type::MutSlice(_) | Type::MutRef(_)) {
                                 self.errors.push(Diagnostic::error(
                                     "E0207",
                                     format!("cannot take &mut reference to immutable variable '{}'", name),
+                                    expr.span,
+                                ));
+                            }
+                        }
+                    } else if let Some(root) = crate::formula::extract_root_var(inner) {
+                        if let Some(b) = self.lookup(&root) {
+                            if !b.mutable && !matches!(b.ty, Type::MutSlice(_) | Type::MutRef(_)) {
+                                self.errors.push(Diagnostic::error(
+                                    "E0207",
+                                    format!("cannot take &mut reference to immutable variable '{}'", root),
                                     expr.span,
                                 ));
                             }
@@ -53,13 +63,25 @@ impl TypeChecker {
                 }
                 match ity {
                     Type::Array(t, _) | Type::Vec(t) | Type::Slice(t) | Type::MutSlice(t) => {
-                        if *mutable {
-                            Type::MutSlice(t)
-                        } else {
-                            Type::Slice(t)
-                        }
+                        if *mutable { Type::MutSlice(t) } else { Type::Slice(t) }
                     }
+                    Type::MutRef(t) => Type::MutRef(t),
+                    other if *mutable => Type::MutRef(Box::new(other)),
                     other => other,
+                }
+            }
+            ExprKind::Deref(inner) => {
+                let ity = self.check_expr(inner, None);
+                match ity {
+                    Type::MutRef(t) => *t,
+                    other => {
+                        self.errors.push(Diagnostic::error(
+                            "E0226",
+                            format!("cannot dereference non-&mut type {}", other),
+                            expr.span,
+                        ));
+                        Type::I64
+                    }
                 }
             }
             ExprKind::Var(name) => {
@@ -305,11 +327,23 @@ impl TypeChecker {
                 }
                 arm_ty.unwrap_or(Type::Unit)
             }
-            ExprKind::Forall { var, lo, hi, body } => {
+            ExprKind::Old(inner) => {
+                if !self.in_ensures {
+                    self.errors.push(Diagnostic::error(
+                        "E0248",
+                        "old(...) can only be used inside ensures postconditions",
+                        expr.span,
+                    ));
+                }
+                self.check_expr(inner, expected)
+            }
+            ExprKind::Forall { var, lo, hi, body } | ExprKind::Exists { var, lo, hi, body } => {
+                let is_exists = matches!(&expr.kind, ExprKind::Exists { .. });
+                let kw = if is_exists { "exists" } else { "forall" };
                 if !self.in_spec {
                     self.errors.push(Diagnostic::error(
-                        "E0245",
-                        "'forall' is only allowed inside contracts/specs",
+                        if is_exists { "E0247" } else { "E0245" },
+                        format!("'{}' is only allowed inside contracts/specs", kw),
                         expr.span,
                     ));
                 }
@@ -324,14 +358,14 @@ impl TypeChecker {
                 if !iter_ty.is_int() || iter_ty != ht {
                     self.errors.push(Diagnostic::error(
                         "E0246",
-                        format!("forall range requires matching integer bounds, found {} and {}", iter_ty, ht),
+                        format!("{} range requires matching integer bounds, found {} and {}", kw, iter_ty, ht),
                         expr.span,
                     ));
                 }
                 self.push_scope();
                 self.define(var.clone(), iter_ty, false);
                 let bty = self.check_expr(body, Some(&Type::Bool));
-                self.expect_type(&bty, &Type::Bool, body.span, "forall body");
+                self.expect_type(&bty, &Type::Bool, body.span, if is_exists { "exists body" } else { "forall body" });
                 self.pop_scope();
                 Type::Bool
             }
@@ -423,7 +457,15 @@ impl TypeChecker {
             }
             ExprKind::FieldAccess { base, field } => {
                 let bty = self.check_expr(base, None);
-                if let Type::Struct(sname) = bty {
+                let sname_opt = match &bty {
+                    Type::Struct(sname) => Some(sname.clone()),
+                    Type::MutRef(inner) => match inner.as_ref() {
+                        Type::Struct(sname) => Some(sname.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(sname) = sname_opt {
                     if let Some(def) = self.struct_map.get(&sname) {
                         if let Some(fdef) = def.fields.iter().find(|f| f.name == *field) {
                             fdef.ty.clone()

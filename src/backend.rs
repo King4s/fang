@@ -2,6 +2,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::ast::{CheckedProgram, ConstDef, EnumDef, Expr, ExprKind, Function, Span, Stmt, StructDef, Type};
 use crate::backend_expr::{expr_uses_spec, rust_type};
@@ -200,7 +203,8 @@ fn compile_rust_source(rust_code: &str, opts: &CodegenOptions) -> Result<BuildAr
     let tmp_rs = opts.emit_rs.clone().unwrap_or_else(|| {
         let mut p = std::env::temp_dir();
         let pid = std::process::id();
-        p.push(format!("fang_{}_{}.rs", crate_name, pid));
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        p.push(format!("fang_{}_{}_{}.rs", crate_name, pid, seq));
         p
     });
     if let Some(parent) = tmp_rs.parent() {
@@ -538,6 +542,10 @@ impl<'a> RustEmitter<'a> {
                 let v = self.fmt_expr(value);
                 self.line(&format!("{}.{} = {};", target, field, v));
             }
+            Stmt::DerefAssign { target, value, .. } => {
+                let v = self.fmt_expr(value);
+                self.line(&format!("*{} = {};", target, v));
+            }
             Stmt::For { var, start, end, body, .. } => {
                 let s = self.fmt_expr(start);
                 let e = self.fmt_expr(end);
@@ -697,7 +705,7 @@ fn type_is_copy(
     seen: &mut std::collections::HashSet<String>,
 ) -> bool {
     match ty {
-        Type::Vec(_) | Type::String | Type::MutSlice(_) => false,
+        Type::Vec(_) | Type::String | Type::MutSlice(_) | Type::MutRef(_) => false,
         Type::Array(inner, _) => type_is_copy(checked, inner, seen),
         Type::Struct(name) => {
             if !seen.insert(name.clone()) {

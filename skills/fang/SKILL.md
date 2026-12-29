@@ -34,7 +34,7 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 
 ## Language & Verification Features
 
-- Types: `i64`, `u64`, `i32`, `u32`, `i16`, `u16`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic `enum`/`struct` (`Option<T>`, `Result<T, E>` + `?` operator), top-level `const`, `break`/`continue`, `for item in slice`, `b"..."`/`b'x'` byte literals, and `&`/`&mut` references
+- Types: `i64`, `u64`, `i32`, `u32`, `i16`, `u16`, `u8`, `usize`, `f64`, `bool`, `&str`, `String`, `&[T]`, `&mut [T]`, `[T; N]`, `Vec<T>`, `struct`, generic functions/structs/enums (`fn id<T>(...)`, `Option<T>`, `Result<T, E>` + `?` operator), top-level `const`, `break`/`continue`, `for item in slice`, `b"..."`/`b'x'` byte literals, and general `&`/`&mut T` references (`*p = val`)
 - Runtime test assertions: `assert!(cond);`, `assert_eq!(a, b);`, `test_assert(cond);` (execute at runtime in `fang test` and `rustc --test`; `assert { spec };` stays static SMT)
 - Bindgen FFI: scalars across all 7 targets; `&[u8]` byte-slices and flat scalar `struct`s directly in JS/TS (zero-`rustc` direct WASM + `Uint8Array`), Python (`bytes` + `ctypes.Structure`), C11 (`typedef struct`), Go (`[]byte` + `C.Struct`), and zero-warning Rust (`rustc -D warnings`)
 - Embedded stdlib (13 modules): `std/core.fg`, `std/math.fg`, `std/option.fg`, `std/slice.fg` (incl. `slice_starts_with`, `slice_eq`, `count_byte`), `std/io.fg`, `std/bits.fg`, `std/search.fg`, `std/stats.fg`, `std/ring.fg`, `std/finance.fg`, `std/encoding.fg`, `std/fixed.fg`, `std/crc.fg` (incl. `crc32_ieee`)
@@ -42,5 +42,5 @@ Works with **any AI agent, runtime, or OS** (Claude, Gemini, Codex, Cursor, Wind
 - Ownership & borrow checking (`E0260` use-after-move, `E0261` mutable aliasing)
 - Effect/capability/safety checking: `#[pure]`, `needs { io, fs }`, `#[no_alloc]`, and `#[no_recursion]` (transitive across call graph, `E0270`–`E0273`, enforced in `fang audit`)
 - Property-based testing: `#[prop_test]` functions run 200 deterministic boundary-biased cases filtered by `requires` and shrink counterexamples automatically
-- Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift/mask bounds, exact `(x * m) / k` & `(x * m) % k`, slice/array/`Vec` bounds, `forall`, interval mul, mutual recursion detection
+- Proofs: overflow, div-by-zero (int + `f64`), `sqrt_f64 >= 0`, shift/mask bounds, exact `(x * m) / k` & `(x * m) % k`, slice/array/`Vec` bounds, `old(x)` in `ensures`, `forall` & `exists`, `decreases` on loops and recursive `#[total]` functions, interval mul, mutual recursion detection
 - Auto-repair v4: iterative precondition synthesis, loop-counter `invariant` synthesis, casts, reverse sub, compound `while` decreases, and caller preconditions

@@ -101,6 +101,25 @@ impl<'a> VcGen<'a> {
                         goal,
                     );
                 }
+                if self.current_fn.map(|c| c.name == callee) == Some(true) {
+                    if let Some(dec) = &f.decreases {
+                        let next_m = self.eval_term(dec, false);
+                        self.emit(
+                            VcKind::LoopTerminationNonNeg,
+                            format!("recursive call to '{}' decreases measure is non-negative", callee),
+                            span,
+                            Formula::Ge(next_m.clone(), Term::Int(0)),
+                        );
+                        if let Some(entry_m) = self.fn_entry_measure.clone() {
+                            self.emit(
+                                VcKind::LoopTerminationDecreases,
+                                format!("recursive call to '{}' decreases measure strictly decreases", callee),
+                                span,
+                                Formula::Lt(next_m, entry_m),
+                            );
+                        }
+                    }
+                }
             }
 
             let ret = self.fresh_sym(&format!("ret_{}", callee), ret_ty);
@@ -110,7 +129,7 @@ impl<'a> VcGen<'a> {
             self.env = saved_env;
             let mut post_mut_vals: Vec<(String, SymVal)> = Vec::new();
             for (p, a) in f.params.iter().zip(args.iter()) {
-                if matches!(p.ty, Type::MutSlice(_)) {
+                if matches!(p.ty, Type::MutSlice(_) | Type::MutRef(_)) {
                     let target = match &a.kind {
                         ExprKind::Ref { expr, .. } => &expr.kind,
                         other => other,
@@ -177,18 +196,23 @@ impl<'a> VcGen<'a> {
             }
 
             let post_caller_env = self.env.clone();
+            let saved_entry_env = self.param_entry_env.clone();
+            let mut callee_entry_env = self.env.clone();
             for (p, v) in f.params.iter().zip(arg_vals.iter()) {
+                callee_entry_env.insert(p.name.clone(), v.clone());
                 self.env.insert(p.name.clone(), v.clone());
             }
             for (pname, new_val) in post_mut_vals {
                 self.env.insert(pname, new_val);
             }
+            self.param_entry_env = callee_entry_env;
             self.result_val = Some(ret.clone());
             let mut post_facts = Vec::new();
             for ens in &f.ensures {
                 post_facts.push(self.eval_formula(ens, false));
             }
 
+            self.param_entry_env = saved_entry_env;
             self.env = post_caller_env;
             self.result_val = saved_res;
             self.path_conds.extend(post_facts);

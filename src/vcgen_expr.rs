@@ -34,7 +34,7 @@ impl<'a> VcGen<'a> {
                 }
                 SymVal::Int(arr)
             }
-            ExprKind::Ref { expr: inner, .. } => self.eval_expr(inner, check_runtime),
+            ExprKind::Ref { expr: inner, .. } | ExprKind::Deref(inner) => self.eval_expr(inner, check_runtime),
             ExprKind::Var(name) => self.env.get(name).cloned().unwrap_or_else(|| {
                 if ty == Type::Bool {
                     SymVal::Bool(Formula::Atom(name.clone()))
@@ -393,7 +393,14 @@ impl<'a> VcGen<'a> {
                 }
                 ret_acc
             }
-            ExprKind::Forall { var, lo, hi, body } => {
+            ExprKind::Old(inner) => {
+                let saved_env = std::mem::replace(&mut self.env, self.param_entry_env.clone());
+                let val = self.eval_expr(inner, false);
+                self.env = saved_env;
+                val
+            }
+            ExprKind::Forall { var, lo, hi, body } | ExprKind::Exists { var, lo, hi, body } => {
+                let is_exists = matches!(&expr.kind, ExprKind::Exists { .. });
                 let lo_t = self.eval_term(lo, false);
                 let hi_t = self.eval_term(hi, false);
                 let fresh_var = self.fresh_name(var);
@@ -406,12 +413,22 @@ impl<'a> VcGen<'a> {
                 } else {
                     self.env.remove(var);
                 }
-                SymVal::Bool(Formula::Forall {
-                    var: fresh_var,
-                    lo: lo_t,
-                    hi: hi_t,
-                    body: Box::new(body_f),
-                })
+                if is_exists {
+                    // ∃i ∈ [lo, hi). P(i)  ≡  ¬(∀i ∈ [lo, hi). ¬P(i))
+                    SymVal::Bool(Formula::not(Formula::Forall {
+                        var: fresh_var,
+                        lo: lo_t,
+                        hi: hi_t,
+                        body: Box::new(Formula::not(body_f)),
+                    }))
+                } else {
+                    SymVal::Bool(Formula::Forall {
+                        var: fresh_var,
+                        lo: lo_t,
+                        hi: hi_t,
+                        body: Box::new(body_f),
+                    })
+                }
             }
             ExprKind::Index { base, index } => {
                 let bt = self.eval_term(base, check_runtime);

@@ -129,6 +129,7 @@ pub enum Type {
     Unit,
     Slice(Box<Type>),
     MutSlice(Box<Type>),
+    MutRef(Box<Type>),
     Array(Box<Type>, usize),
     Vec(Box<Type>),
     Struct(String),
@@ -202,6 +203,10 @@ impl Type {
 
     pub fn is_unsigned(&self) -> bool {
         matches!(self, Type::U64 | Type::U32 | Type::U16 | Type::U8 | Type::Usize)
+    }
+
+    pub fn is_mut_ref(&self) -> bool {
+        matches!(self, Type::MutRef(_))
     }
 
     pub fn is_seq(&self) -> bool {
@@ -283,6 +288,7 @@ impl fmt::Display for Type {
             Type::Unit => write!(f, "()"),
             Type::Slice(t) => write!(f, "&[{}]", t),
             Type::MutSlice(t) => write!(f, "&mut [{}]", t),
+            Type::MutRef(t) => write!(f, "&mut {}", t),
             Type::Array(t, n) => write!(f, "[{}; {}]", t, n),
             Type::Vec(t) => write!(f, "Vec<{}>", t),
             Type::Struct(name) | Type::Enum(name) => write!(f, "{}", name),
@@ -349,6 +355,7 @@ pub struct Function {
     pub ret_type: Type,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    pub decreases: Option<Expr>,
     pub needs: Option<Vec<(String, Span)>>,
     pub body: Block,
     pub span: Span,
@@ -419,6 +426,11 @@ pub enum Stmt {
     FieldAssign {
         target: String,
         field: String,
+        value: Expr,
+        span: Span,
+    },
+    DerefAssign {
+        target: String,
         value: Expr,
         span: Span,
     },
@@ -560,6 +572,7 @@ pub enum ExprKind {
         mutable: bool,
         expr: Box<Expr>,
     },
+    Deref(Box<Expr>),
     Var(String),
     Result,
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -585,6 +598,13 @@ pub enum ExprKind {
         hi: Box<Expr>,
         body: Box<Expr>,
     },
+    Exists {
+        var: String,
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+        body: Box<Expr>,
+    },
+    Old(Box<Expr>),
     Call {
         callee: String,
         args: Vec<Expr>,

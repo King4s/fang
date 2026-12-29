@@ -99,6 +99,7 @@ fn walk_block(block: &Block, direct: &mut BTreeSet<Effect>, callees: &mut BTreeS
             Stmt::Let { value, .. }
             | Stmt::Assign { value, .. }
             | Stmt::FieldAssign { value, .. }
+            | Stmt::DerefAssign { value, .. }
             | Stmt::Expr(value)
             | Stmt::Assert { expr: value, .. }
             | Stmt::Assume { expr: value, .. } => walk_expr(value, direct, callees),
@@ -182,11 +183,12 @@ fn walk_expr(expr: &Expr, direct: &mut BTreeSet<Effect>, callees: &mut BTreeSet<
             }
         }
         ExprKind::EnumLit { payload: Some(p), .. } => walk_expr(p, direct, callees),
-        ExprKind::Forall { lo, hi, body, .. } => {
+        ExprKind::Forall { lo, hi, body, .. } | ExprKind::Exists { lo, hi, body, .. } => {
             walk_expr(lo, direct, callees);
             walk_expr(hi, direct, callees);
             walk_expr(body, direct, callees);
         }
+        ExprKind::Old(inner) | ExprKind::Deref(inner) => walk_expr(inner, direct, callees),
         _ => {}
     }
 }
@@ -324,6 +326,7 @@ fn walk_block_meta(
             | Stmt::Let { value: expr, .. }
             | Stmt::Assign { value: expr, .. }
             | Stmt::FieldAssign { value: expr, .. }
+            | Stmt::DerefAssign { value: expr, .. }
             | Stmt::Expr(expr)
             | Stmt::Assert { expr, .. }
             | Stmt::Assume { expr, .. } => walk_expr_meta(expr, direct_alloc, callees),
@@ -417,11 +420,12 @@ fn walk_expr_meta(
             }
         }
         ExprKind::EnumLit { payload: Some(p), .. } => walk_expr_meta(p, direct_alloc, callees),
-        ExprKind::Forall { lo, hi, body, .. } => {
+        ExprKind::Forall { lo, hi, body, .. } | ExprKind::Exists { lo, hi, body, .. } => {
             walk_expr_meta(lo, direct_alloc, callees);
             walk_expr_meta(hi, direct_alloc, callees);
             walk_expr_meta(body, direct_alloc, callees);
         }
+        ExprKind::Old(inner) | ExprKind::Deref(inner) => walk_expr_meta(inner, direct_alloc, callees),
         _ => {}
     }
 }

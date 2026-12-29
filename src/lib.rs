@@ -1,4 +1,6 @@
+pub mod alpha_rename;
 pub mod ast;
+pub mod ast_visit;
 pub mod audit;
 pub mod audit_extra;
 pub mod audit_sarif;
@@ -33,6 +35,7 @@ pub mod lsp;
 pub mod mcp;
 mod mcp_tools;
 pub mod mono;
+mod mono_fn;
 pub mod parser;
 mod parser_expr;
 mod parser_stmt;

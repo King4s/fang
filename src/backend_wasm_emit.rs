@@ -249,6 +249,9 @@ impl<'a, 'b> FnCompiler<'a, 'b> {
             Stmt::IndexAssign { .. } => {
                 return Err("mutable slice index assignment not yet supported in direct WASM".into());
             }
+            Stmt::DerefAssign { .. } => {
+                return Err("&mut T deref assignment is not supported by direct WASM backend yet".into());
+            }
         }
         Ok(())
     }

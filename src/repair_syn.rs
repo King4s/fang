@@ -368,6 +368,7 @@ pub(crate) fn find_expr_by_span_in_block<'a, F: Fn(&Expr) -> bool>(
             | Stmt::Assign { value, .. }
             | Stmt::IndexAssign { value, .. }
             | Stmt::FieldAssign { value, .. }
+            | Stmt::DerefAssign { value, .. }
             | Stmt::Return { value: Some(value), .. } => find_expr_by_span(value, target, pred),
             Stmt::Print { expr, .. }
             | Stmt::Assert { expr, .. }

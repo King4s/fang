@@ -241,7 +241,7 @@ impl<'a> VcGen<'a> {
         }
         match ty {
             Type::F64 => true,
-            Type::Array(elem, _) | Type::Slice(elem) | Type::MutSlice(elem) | Type::Vec(elem) => {
+            Type::Array(elem, _) | Type::Slice(elem) | Type::MutSlice(elem) | Type::MutRef(elem) | Type::Vec(elem) => {
                 self.type_contains_float_depth(elem, depth + 1)
             }
             Type::Struct(name) => self

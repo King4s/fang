@@ -1,16 +1,17 @@
 # Fang Architecture
 
-All **66 Rust modules** in `src/` are kept strictly **<= 750 lines** (max: `750` lines) with **0 external crate dependencies** in root `Cargo.toml`.
+All **69 Rust modules** in `src/` are kept strictly **<= 750 lines** (max: `750` lines) with **0 external crate dependencies** in root `Cargo.toml`.
 
 ```text
 .fg files + fang.toml + embedded stdlib (stdlib.rs — 13 verified modules)
   -> loader.rs                                      (multi-file import graph + virtual std/*)
   -> lexer.rs                                       (zero-alloc byte lexer: ints, f64, strings, b"...", contracts, ?)
   -> parser.rs + parser_stmt.rs + parser_expr.rs    (AST: items, stmts, for-in-slice, exprs, specs)
-  -> ast.rs                                         (AST nodes, Type definitions, Diagnostic rendering)
-  -> mono.rs                                        (monomorphizes generic structs/enums)
+  -> ast.rs + ast_visit.rs                            (AST nodes, Type definitions, exhaustive AST visitors, Diagnostic rendering)
+  -> mono.rs + mono_fn.rs                             (monomorphizes generic functions, structs, and enums)
   -> typecheck.rs + typecheck_expr.rs + typecheck_resolve.rs
                                                     (static type checker, mixed-int spec inference, E02xx)
+  -> alpha_rename.rs                                (unique alpha-renaming for shadowed local bindings)
   -> borrow.rs                                      (ownership & borrow checker: E0260 move, E0261 mut alias)
   -> effects.rs                                     (static effect/capability/alloc/recursion checker: #[pure], needs, #[no_alloc], #[no_recursion], E0270-E0273)
   -> audit.rs + audit_extra.rs + audit_sarif.rs     (TCB audit, Couplet uniqueness, contract mutation, Trojan Source, baseline, SARIF v2.1.0)

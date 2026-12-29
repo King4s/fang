@@ -399,6 +399,7 @@ impl Parser {
 
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
+        let mut decreases: Option<crate::ast::Expr> = None;
         let mut needs: Option<Vec<(String, Span)>> = None;
         loop {
             match self.peek_kind() {
@@ -412,6 +413,19 @@ impl Parser {
                     self.advance();
                     self.expect(TokenKind::LBrace, "'{'")?;
                     ensures.push(self.parse_expr_with_struct(true)?);
+                    self.expect(TokenKind::RBrace, "'}'")?;
+                }
+                TokenKind::Decreases => {
+                    let dtok = self.advance();
+                    if decreases.is_some() {
+                        return Err(Diagnostic::error(
+                            "E0109",
+                            "duplicate 'decreases' clause on function",
+                            dtok.span,
+                        ));
+                    }
+                    self.expect(TokenKind::LBrace, "'{'")?;
+                    decreases = Some(self.parse_expr_with_struct(true)?);
                     self.expect(TokenKind::RBrace, "'}'")?;
                 }
                 TokenKind::Ident(s) if s == "needs" => {
@@ -444,6 +458,7 @@ impl Parser {
             ret_type,
             requires,
             ensures,
+            decreases,
             needs,
             body,
             span: start.span,
@@ -540,6 +555,22 @@ impl Parser {
                                     return Err(Diagnostic::error(
                                         "E0112",
                                         "field assignment requires a variable target like `s.field = val;`",
+                                        span,
+                                    ));
+                                }
+                            },
+                            ExprKind::Deref(inner) => match inner.kind {
+                                ExprKind::Var(target) => {
+                                    stmts.push(Stmt::DerefAssign {
+                                        target,
+                                        value,
+                                        span,
+                                    });
+                                }
+                                _ => {
+                                    return Err(Diagnostic::error(
+                                        "E0112",
+                                        "deref assignment requires a variable target like `*p = val;`",
                                         span,
                                     ));
                                 }

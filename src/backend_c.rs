@@ -314,6 +314,7 @@ impl<'a> CEmitter<'a> {
     pub(crate) fn c_ty(&mut self, ty: &Type) -> String {
         match ty {
             Type::Struct(name) | Type::Enum(name) => self.c_type_name(name),
+            Type::MutRef(inner) => format!("{}*", self.c_ty(inner)),
             Type::Vec(_) => {
                 self.errors.push("Vec<T> is not supported by the C11 backend".into());
                 "void*".into()
@@ -630,11 +631,22 @@ impl<'a> CEmitter<'a> {
                 let val_ty = self.checked.expr_type(value).clone();
                 let v_s = self.eval_expr(value);
                 let c_target = self.lookup_var(target);
-                let c_field = match self.lookup_var_type(target) {
-                    Some(Type::Struct(sname)) => self.c_field_name(&sname, field),
-                    _ => format!("__fang_f_{}", field),
+                let (c_field, sep) = match self.lookup_var_type(target) {
+                    Some(Type::Struct(sname)) => (self.c_field_name(&sname, field), "."),
+                    Some(Type::MutRef(inner)) => match inner.as_ref() {
+                        Type::Struct(sname) => (self.c_field_name(sname, field), "->"),
+                        _ => (format!("__fang_f_{}", field), "->"),
+                    },
+                    _ => (format!("__fang_f_{}", field), "."),
                 };
-                let dst = format!("{}.{}", c_target, c_field);
+                let dst = format!("{}{}{}", c_target, sep, c_field);
+                self.emit_assign_val(&dst, &v_s, &val_ty);
+            }
+            Stmt::DerefAssign { target, value, .. } => {
+                let val_ty = self.checked.expr_type(value).clone();
+                let v_s = self.eval_expr(value);
+                let c_target = self.lookup_var(target);
+                let dst = format!("(*{})", c_target);
                 self.emit_assign_val(&dst, &v_s, &val_ty);
             }
             Stmt::For { var, start, end, body, .. } => {

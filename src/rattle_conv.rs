@@ -275,6 +275,7 @@ fn fg_type_to_antt(ty: &Type) -> String {
         Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) | Type::Vec(inner) => {
             format!("List {}", fg_type_to_antt(inner))
         }
+        Type::MutRef(inner) => fg_type_to_antt(inner),
         Type::Struct(n) | Type::Enum(n) => n.clone(),
         Type::Unit => "Unit".into(),
         _ => "Type 0".into(),

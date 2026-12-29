@@ -105,6 +105,14 @@ impl Parser {
                 let inner = inner?;
                 Ok(self.mk_expr(ExprKind::Unary(UnOp::Not, Box::new(inner)), tok.span))
             }
+            TokenKind::Star => {
+                let tok = self.advance();
+                self.enter_depth(tok.span)?;
+                let inner = self.parse_unary();
+                self.exit_depth();
+                let inner = inner?;
+                Ok(self.mk_expr(ExprKind::Deref(Box::new(inner)), tok.span))
+            }
             TokenKind::Amp => {
                 let tok = self.advance();
                 self.enter_depth(tok.span)?;
@@ -239,7 +247,8 @@ impl Parser {
                 self.advance();
                 Ok(self.mk_expr(ExprKind::Result, tok.span))
             }
-            TokenKind::Forall => {
+            TokenKind::Forall | TokenKind::Exists => {
+                let is_exists = matches!(tok.kind, TokenKind::Exists);
                 self.advance();
                 let (var, _) = self.expect_ident("quantifier variable")?;
                 self.expect(TokenKind::In, "'in'")?;
@@ -249,15 +258,12 @@ impl Parser {
                 self.expect(TokenKind::LBrace, "'{'")?;
                 let body = self.parse_expr_with_struct(true)?;
                 self.expect(TokenKind::RBrace, "'}'")?;
-                Ok(self.mk_expr(
-                    ExprKind::Forall {
-                        var,
-                        lo: Box::new(lo),
-                        hi: Box::new(hi),
-                        body: Box::new(body),
-                    },
-                    tok.span,
-                ))
+                let kind = if is_exists {
+                    ExprKind::Exists { var, lo: Box::new(lo), hi: Box::new(hi), body: Box::new(body) }
+                } else {
+                    ExprKind::Forall { var, lo: Box::new(lo), hi: Box::new(hi), body: Box::new(body) }
+                };
+                Ok(self.mk_expr(kind, tok.span))
             }
             TokenKind::Match => self.parse_match_expr(tok.span),
             TokenKind::If => self.parse_if_expr(tok.span),
@@ -460,6 +466,10 @@ impl Parser {
             }
             self.expect(TokenKind::RParen, "')'")?;
             Ok(self.mk_expr(ExprKind::Call { callee: name, args }, span))
+        } else if name == "old" && self.eat(&TokenKind::LParen) {
+            let inner = self.parse_expr_with_struct(true)?;
+            self.expect(TokenKind::RParen, "')'")?;
+            Ok(self.mk_expr(ExprKind::Old(Box::new(inner)), span))
         } else if self.eat(&TokenKind::LParen) {
             let mut args = Vec::new();
             while *self.peek_kind() != TokenKind::RParen
@@ -497,10 +507,14 @@ impl Parser {
             TokenKind::Amp => {
                 self.advance();
                 if self.eat(&TokenKind::Mut) {
-                    self.expect(TokenKind::LBracket, "'['")?;
-                    let inner = self.parse_type()?;
-                    self.expect(TokenKind::RBracket, "']'")?;
-                    Ok(Type::MutSlice(Box::new(inner)))
+                    if self.eat(&TokenKind::LBracket) {
+                        let inner = self.parse_type()?;
+                        self.expect(TokenKind::RBracket, "']'")?;
+                        Ok(Type::MutSlice(Box::new(inner)))
+                    } else {
+                        let inner = self.parse_type()?;
+                        Ok(Type::MutRef(Box::new(inner)))
+                    }
                 } else if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "str") {
                     self.advance();
                     Ok(Type::Str)

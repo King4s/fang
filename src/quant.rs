@@ -103,6 +103,9 @@ pub fn collect_candidates(f: &Formula, out: &mut BTreeSet<String>, terms: &mut V
             collect_candidates(b, out, terms);
         }
         Formula::Forall { lo, hi, body, .. } => {
+            push(lo);
+            push(&Term::sub(hi.clone(), Term::Int(1)));
+            push(&Term::Int(0));
             collect_term_candidates(lo, &mut push);
             collect_term_candidates(hi, &mut push);
             collect_candidates(body, out, terms);

@@ -31,6 +31,7 @@ pub fn generate_vcs_with_ptr_bits(
         spec_depth: 0,
         terminated: false,
         loop_stack: Vec::new(),
+        fn_entry_measure: None,
     };
     for f in &checked.program.functions {
         if f.attrs.trusted || f.attrs.unproved || f.attrs.prop_test {
@@ -59,6 +60,7 @@ pub(crate) struct VcGen<'a> {
     pub(crate) spec_depth: usize,
     pub(crate) terminated: bool,
     pub(crate) loop_stack: Vec<LoopCtx>,
+    pub(crate) fn_entry_measure: Option<Term>,
 }
 
 impl<'a> VcGen<'a> {
@@ -99,6 +101,10 @@ impl<'a> VcGen<'a> {
     }
 
     fn assume_type_bounds_depth(&mut self, term: &Term, ty: &Type, depth: usize) {
+        if let Type::MutRef(inner) = ty {
+            self.assume_type_bounds_depth(term, inner, depth);
+            return;
+        }
         if let Some((min, max)) = ty.int_bounds_for(self.ptr_bits) {
             self.path_conds.push(Formula::Ge(term.clone(), Term::Int(min)));
             self.path_conds.push(Formula::Le(term.clone(), Term::Int(max)));
@@ -196,11 +202,24 @@ impl<'a> VcGen<'a> {
             self.path_conds.push(cond);
         }
 
+        self.fn_entry_measure = None;
+        if let Some(dec) = &f.decreases {
+            let entry_m = self.eval_term(dec, false);
+            self.emit(
+                VcKind::LoopTerminationNonNeg,
+                format!("function '{}' decreases measure is non-negative at entry", f.name),
+                dec.span,
+                Formula::Ge(entry_m.clone(), Term::Int(0)),
+            );
+            self.fn_entry_measure = Some(entry_m);
+        }
+
         let body_val = self.eval_block(&f.body);
         if !self.terminated && !f.ensures.is_empty() {
             let ret = body_val.unwrap_or(SymVal::Int(Term::Int(0)));
             self.check_postconditions(f, &ret, f.body.span);
         }
+        self.fn_entry_measure = None;
         self.current_fn = None;
     }
 
@@ -208,7 +227,7 @@ impl<'a> VcGen<'a> {
         let saved_env = self.env.clone();
         let prev_res = self.result_val.replace(ret_val.clone());
         for p in &f.params {
-            if matches!(p.ty, Type::MutSlice(_)) {
+            if matches!(p.ty, Type::MutSlice(_) | Type::MutRef(_)) {
                 for frame in &self.scope_shadows {
                     if let Some((orig, _)) = frame.get(&p.name) {
                         if let Some(val) = orig {
@@ -336,7 +355,15 @@ impl<'a> VcGen<'a> {
                     Term::Field(Box::new(s_next.clone()), field.clone()),
                     val_term,
                 ));
-                if let Some(Type::Struct(sname)) = self.var_types.get(target).cloned() {
+                let sname_opt = match self.var_types.get(target).cloned() {
+                    Some(Type::Struct(sname)) => Some(sname),
+                    Some(Type::MutRef(inner)) => match *inner {
+                        Type::Struct(sname) => Some(sname),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(sname) = sname_opt {
                     if let Some(def) = self.checked.struct_map.get(&sname) {
                         for fdef in &def.fields {
                             if &fdef.name != field {
@@ -349,6 +376,10 @@ impl<'a> VcGen<'a> {
                     }
                 }
                 self.env.insert(target.clone(), SymVal::Int(s_next));
+            }
+            Stmt::DerefAssign { target, value, .. } => {
+                let v = self.eval_expr(value, true);
+                self.env.insert(target.clone(), v);
             }
             Stmt::For {
                 var,
@@ -522,6 +553,7 @@ pub(crate) fn extract_fn_contract_formulas(
         spec_depth: 0,
         terminated: false,
         loop_stack: Vec::new(),
+        fn_entry_measure: None,
     };
     for c in &checked.program.consts {
         gen.var_types.insert(c.name.clone(), c.ty.clone());
@@ -566,7 +598,15 @@ pub(crate) fn extract_fn_contract_formulas(
                 SymVal::Int(t)
             }
         };
-        gen.env.insert(p.name.clone(), val);
+        gen.env.insert(p.name.clone(), val.clone());
+        let old_val = if matches!(p.ty, Type::MutSlice(_) | Type::MutRef(_)) {
+            let ot = Term::Var(format!("old_{}", sym_name));
+            gen.assume_type_bounds(&ot, &p.ty);
+            SymVal::Int(ot)
+        } else {
+            val
+        };
+        gen.param_entry_env.insert(p.name.clone(), old_val);
     }
     if f.ret_type != Type::Unit {
         gen.result_val = Some(match &f.ret_type {

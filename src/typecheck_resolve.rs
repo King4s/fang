@@ -4,7 +4,7 @@ use crate::ast::{Block, Diagnostic, Expr, ExprKind, Program, Stmt, Type};
 
 pub(crate) fn resolve_type(ty: &mut Type, enums: &HashSet<String>) {
     match ty {
-        Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) | Type::Vec(inner) => {
+        Type::Slice(inner) | Type::MutSlice(inner) | Type::MutRef(inner) | Type::Array(inner, _) | Type::Vec(inner) => {
             resolve_type(inner, enums);
         }
         Type::Struct(name) if enums.contains(name) => {
@@ -15,112 +15,27 @@ pub(crate) fn resolve_type(ty: &mut Type, enums: &HashSet<String>) {
 }
 
 fn resolve_block_types(block: &mut Block, enums: &HashSet<String>) {
-    for stmt in &mut block.stmts {
-        match stmt {
-            Stmt::Let { ty: Some(t), value, .. } => {
+    crate::ast_visit::walk_block_stmts_mut(
+        block,
+        &mut |stmt| {
+            if let Stmt::Let { ty: Some(t), .. } = stmt {
                 resolve_type(t, enums);
-                resolve_expr_types(value, enums);
             }
-            Stmt::Let { value, .. }
-            | Stmt::Assign { value, .. }
-            | Stmt::FieldAssign { value, .. } => {
-                resolve_expr_types(value, enums);
+        },
+        &mut |e| {
+            if let ExprKind::Cast { ty, .. } = &mut e.kind {
+                resolve_type(ty, enums);
             }
-            Stmt::IndexAssign { index, value, .. } => {
-                resolve_expr_types(index, enums);
-                resolve_expr_types(value, enums);
-            }
-            Stmt::For { start, end, invariants, body, .. } => {
-                resolve_expr_types(start, enums);
-                resolve_expr_types(end, enums);
-                for inv in invariants {
-                    resolve_expr_types(inv, enums);
-                }
-                resolve_block_types(body, enums);
-            }
-            Stmt::While { cond, invariants, decreases, body, .. } => {
-                resolve_expr_types(cond, enums);
-                for inv in invariants {
-                    resolve_expr_types(inv, enums);
-                }
-                if let Some(d) = decreases {
-                    resolve_expr_types(d, enums);
-                }
-                resolve_block_types(body, enums);
-            }
-            Stmt::Return { value: Some(v), .. }
-            | Stmt::Print { expr: v, .. }
-            | Stmt::Assert { expr: v, .. }
-            | Stmt::Assume { expr: v, .. }
-            | Stmt::Expr(v) => {
-                resolve_expr_types(v, enums);
-            }
-            _ => {}
-        }
-    }
-    if let Some(tail) = &mut block.tail {
-        resolve_expr_types(tail, enums);
-    }
+        },
+    );
 }
 
 fn resolve_expr_types(expr: &mut Expr, enums: &HashSet<String>) {
-    match &mut expr.kind {
-        ExprKind::Cast { expr: inner, ty } => {
+    crate::ast_visit::walk_expr_mut(expr, &mut |e| {
+        if let ExprKind::Cast { ty, .. } = &mut e.kind {
             resolve_type(ty, enums);
-            resolve_expr_types(inner, enums);
         }
-        ExprKind::Binary(_, a, b) => {
-            resolve_expr_types(a, enums);
-            resolve_expr_types(b, enums);
-        }
-        ExprKind::Unary(_, a)
-        | ExprKind::Len(a)
-        | ExprKind::Try(a)
-        | ExprKind::Ref { expr: a, .. }
-        | ExprKind::FieldAccess { base: a, .. } => {
-            resolve_expr_types(a, enums);
-        }
-        ExprKind::MethodCall { receiver, args, .. } => {
-            resolve_expr_types(receiver, enums);
-            for a in args {
-                resolve_expr_types(a, enums);
-            }
-        }
-        ExprKind::Index { base, index } => {
-            resolve_expr_types(base, enums);
-            resolve_expr_types(index, enums);
-        }
-        ExprKind::If { cond, then_branch, else_branch } => {
-            resolve_expr_types(cond, enums);
-            resolve_block_types(then_branch, enums);
-            if let Some(eb) = else_branch {
-                resolve_block_types(eb, enums);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            resolve_expr_types(scrutinee, enums);
-            for arm in arms {
-                resolve_expr_types(&mut arm.body, enums);
-            }
-        }
-        ExprKind::Call { args, .. } | ExprKind::ArrayLit(args) => {
-            for a in args {
-                resolve_expr_types(a, enums);
-            }
-        }
-        ExprKind::EnumLit { payload: Some(p), .. } => resolve_expr_types(p, enums),
-        ExprKind::StructLit { fields, .. } => {
-            for (_, e) in fields {
-                resolve_expr_types(e, enums);
-            }
-        }
-        ExprKind::Forall { lo, hi, body, .. } => {
-            resolve_expr_types(lo, enums);
-            resolve_expr_types(hi, enums);
-            resolve_expr_types(body, enums);
-        }
-        _ => {}
-    }
+    });
 }
 
 pub(crate) fn resolve_program_types(program: &mut Program, enums: &HashSet<String>) {
@@ -151,6 +66,9 @@ pub(crate) fn resolve_program_types(program: &mut Program, enums: &HashSet<Strin
             resolve_type(&mut p.ty, enums);
         }
         resolve_type(&mut f.ret_type, enums);
+        if let Some(dec) = &mut f.decreases {
+            resolve_expr_types(dec, enums);
+        }
         resolve_block_types(&mut f.body, enums);
     }
 }
@@ -504,7 +422,11 @@ impl crate::typecheck::TypeChecker {
                     .entry(cur.name.clone())
                     .or_default()
                     .insert(f.name.clone());
-                if cur.name == f.name && cur.attrs.total && !cur.attrs.trusted && !cur.attrs.unproved
+                if cur.name == f.name
+                    && cur.attrs.total
+                    && !cur.attrs.trusted
+                    && !cur.attrs.unproved
+                    && cur.decreases.is_none()
                 {
                     self.errors.push(Diagnostic::error(
                         "E0234",

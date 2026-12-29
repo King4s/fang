@@ -190,6 +190,7 @@ pub(crate) fn expr_may_have_effects(expr: &Expr) -> bool {
         | ExprKind::Var(_)
         | ExprKind::Result => false,
         ExprKind::Unary(_, a)
+        | ExprKind::Deref(a)
         | ExprKind::Len(a)
         | ExprKind::Ref { expr: a, .. }
         | ExprKind::Cast { expr: a, .. }
@@ -200,9 +201,10 @@ pub(crate) fn expr_may_have_effects(expr: &Expr) -> bool {
         ExprKind::ArrayLit(es) => es.iter().any(expr_may_have_effects),
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_may_have_effects(e)),
         ExprKind::EnumLit { payload, .. } => payload.as_deref().is_some_and(expr_may_have_effects),
-        ExprKind::Forall { lo, hi, body, .. } => {
+        ExprKind::Forall { lo, hi, body, .. } | ExprKind::Exists { lo, hi, body, .. } => {
             expr_may_have_effects(lo) || expr_may_have_effects(hi) || expr_may_have_effects(body)
         }
+        ExprKind::Old(inner) => expr_may_have_effects(inner),
     }
 }
 

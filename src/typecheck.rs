@@ -35,6 +35,13 @@ pub fn typecheck(mut program: Program) -> Result<CheckedProgram, Vec<Diagnostic>
     };
     tc.run(&program);
     if tc.errors.is_empty() {
+        crate::alpha_rename::alpha_rename_program(&mut program);
+        for f in &program.functions {
+            tc.fn_map.insert(f.name.clone(), f.clone());
+        }
+        for sp in &program.specs {
+            tc.spec_map.insert(sp.name.clone(), sp.clone());
+        }
         let checked = CheckedProgram {
             program,
             expr_types: tc.expr_types,
@@ -172,7 +179,7 @@ impl TypeChecker {
 
     pub(crate) fn validate_type(&mut self, ty: &Type, span: Span) {
         match ty {
-            Type::Slice(inner) | Type::MutSlice(inner) | Type::Array(inner, _) => {
+            Type::Slice(inner) | Type::MutSlice(inner) | Type::MutRef(inner) | Type::Array(inner, _) => {
                 self.validate_type(inner, span)
             }
             Type::Struct(name) => {
@@ -334,6 +341,16 @@ impl TypeChecker {
             self.expect_type(&ty, &Type::Bool, ens.span, "ensures clause");
         }
         self.in_ensures = false;
+        if let Some(dec) = &f.decreases {
+            let dty = self.check_expr(dec, None);
+            if !dty.is_int() {
+                self.errors.push(Diagnostic::error(
+                    "E0228",
+                    format!("function decreases measure must be an integer, found {}", dty),
+                    dec.span,
+                ));
+            }
+        }
         self.in_spec = false;
 
         let body_ty = self.check_block(&f.body, Some(&f.ret_type));
@@ -465,52 +482,48 @@ impl TypeChecker {
                     self.check_expr(value, None);
                 }
             }
-            Stmt::FieldAssign {
-                target,
-                field,
-                value,
-                span,
-            } => {
+            Stmt::FieldAssign { target, field, value, span } => {
                 let fty = if let Some(binding) = self.lookup(target).cloned() {
-                    if !binding.mutable {
-                        self.errors.push(Diagnostic::error(
-                            "E0207",
-                            format!("cannot mutate field of immutable variable '{}'", target),
-                            *span,
-                        ));
+                    let is_mut_ref = matches!(&binding.ty, Type::MutRef(i) if matches!(**i, Type::Struct(_)));
+                    if !binding.mutable && !is_mut_ref {
+                        self.errors.push(Diagnostic::error("E0207", format!("cannot mutate field of immutable variable '{}'", target), *span));
                     }
-                    if let Type::Struct(sname) = binding.ty {
-                        self.struct_map
-                            .get(&sname)
-                            .and_then(|d| d.fields.iter().find(|f| f.name == *field))
-                            .map(|f| f.ty.clone())
-                            .or_else(|| {
-                                self.errors.push(Diagnostic::error(
-                                    "E0225",
-                                    format!("struct '{}' has no field '{}'", sname, field),
-                                    *span,
-                                ));
-                                None
-                            })
+                    let sname_opt = match binding.ty {
+                        Type::Struct(s) => Some(s),
+                        Type::MutRef(i) => if let Type::Struct(s) = *i { Some(s) } else { None },
+                        _ => None,
+                    };
+                    if let Some(sname) = sname_opt {
+                        self.struct_map.get(&sname).and_then(|d| d.fields.iter().find(|f| f.name == *field)).map(|f| f.ty.clone()).or_else(|| {
+                            self.errors.push(Diagnostic::error("E0225", format!("struct '{}' has no field '{}'", sname, field), *span));
+                            None
+                        })
                     } else {
-                        self.errors.push(Diagnostic::error(
-                            "E0226",
-                            format!("cannot assign field '{}' on non-struct '{}'", field, target),
-                            *span,
-                        ));
+                        self.errors.push(Diagnostic::error("E0226", format!("cannot assign field '{}' on non-struct '{}'", field, target), *span));
                         None
                     }
                 } else {
-                    self.errors.push(Diagnostic::error(
-                        "E0208",
-                        format!("unknown variable '{}'", target),
-                        *span,
-                    ));
+                    self.errors.push(Diagnostic::error("E0208", format!("unknown variable '{}'", target), *span));
                     None
                 };
                 if let Some(expected) = fty {
                     let vty = self.check_expr(value, Some(&expected));
                     self.expect_type(&vty, &expected, value.span, "field assignment");
+                } else {
+                    self.check_expr(value, None);
+                }
+            }
+            Stmt::DerefAssign { target, value, span } => {
+                let inner_ty = match self.lookup(target).cloned() {
+                    Some(b) => match b.ty {
+                        Type::MutRef(inner) => Some(*inner),
+                        other => { self.errors.push(Diagnostic::error("E0226", format!("cannot deref-assign '*{}' of non-&mut type {}", target, other), *span)); None }
+                    },
+                    None => { self.errors.push(Diagnostic::error("E0208", format!("unknown variable '{}'", target), *span)); None }
+                };
+                if let Some(expected) = inner_ty {
+                    let vty = self.check_expr(value, Some(&expected));
+                    self.expect_type(&vty, &expected, value.span, "deref assignment");
                 } else {
                     self.check_expr(value, None);
                 }
