@@ -36,10 +36,10 @@ fn main() {
 
 fn run_cli(args: &[String]) -> i32 {
     fang::update::cleanup_stale_old_binary();
-    if args.len() >= 2 && matches!(args[1].as_str(), "--help" | "-h") {
-        if cli_cmd::print_subcommand_help(&args[0]) {
-            return 0;
-        }
+    if args.len() >= 2 && matches!(args[1].as_str(), "--help" | "-h")
+        && cli_cmd::print_subcommand_help(&args[0])
+    {
+        return 0;
     }
     match args[0].as_str() {
         "check" => cmd_check(&args[1..]),
@@ -63,7 +63,7 @@ fn run_cli(args: &[String]) -> i32 {
         "mcp" => cli_cmd::cmd_mcp(),
         "bindgen" => cli_cmd::cmd_bindgen(&args[1..]),
         "update" => cli_cmd::cmd_update(&args[1..]),
-        "doctor" => cli_cmd::cmd_doctor(),
+        "doctor" => cli_build::cmd_doctor(&args[1..]),
         "agent-setup" => cli_cmd::cmd_agent_setup(&args[1..]),
         "init" => cli_cmd::cmd_init(&args[1..]),
         "targets" => cli_cmd::cmd_targets(),
@@ -103,10 +103,9 @@ pub(crate) fn parse_format(s: &str) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn load_checked(
-    file: Option<&Path>,
-    json_mode: bool,
-) -> Result<(PathBuf, Vec<(String, String)>, CheckedProgram), i32> {
+pub(crate) type LoadedChecked = (PathBuf, Vec<(String, String)>, CheckedProgram);
+
+pub(crate) fn load_checked(file: Option<&Path>, json_mode: bool) -> Result<LoadedChecked, i32> {
     let path = match resolve_entry(file) {
         Ok(p) => p,
         Err(e) => {

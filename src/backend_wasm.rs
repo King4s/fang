@@ -84,13 +84,13 @@ pub fn struct_mem_layout(def: &StructDef) -> (Vec<(String, Type, u32)>, u32) {
     let mut fields = Vec::with_capacity(def.fields.len());
     for f in &def.fields {
         let sz = scalar_byte_size(&f.ty);
-        if sz == 8 && off % 8 != 0 {
+        if sz == 8 && !off.is_multiple_of(8) {
             off += 4;
         }
         fields.push((f.name.clone(), f.ty.clone(), off));
         off += sz;
     }
-    let aligned = if off % 8 != 0 { off + 4 } else { off };
+    let aligned = if !off.is_multiple_of(8) { off + 4 } else { off };
     (fields, aligned.max(8))
 }
 
@@ -398,7 +398,7 @@ impl<'a> Compiler<'a> {
     pub(crate) fn intern_bytes(&mut self, bytes: &[u8]) -> u32 {
         let off = self.data_start + self.data.len() as u32;
         self.data.extend_from_slice(bytes);
-        while self.data.len() % 4 != 0 {
+        while !self.data.len().is_multiple_of(4) {
             self.data.push(0);
         }
         off

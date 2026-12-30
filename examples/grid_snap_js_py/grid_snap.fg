@@ -1,0 +1,28 @@
+// Verified 248 mm grid-snap rule (inspired by a real 3D configurator field report).
+// Proves every integer coordinate in [-1_000_000, 1_000_000] snaps to a multiple of 248
+// within [x - 123, x + 124], with zero overflow, allocation, or recursion.
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn snap_248(x: i64) -> i64
+    requires { x >= -1000000 && x <= 1000000 }
+    ensures { result % 248 == 0 && result >= x - 123 && result <= x + 124 }
+{
+    let shifted: i64 = x + 1000184;
+    let q: i64 = (shifted + 124) / 248;
+    (q - 4033) * 248
+}
+
+#[test]
+fn test_snap_boundaries() {
+    assert_eq!(snap_248(-1000000), -999936);
+    assert_eq!(snap_248(-125), -248);
+    assert_eq!(snap_248(-124), 0);
+    assert_eq!(snap_248(0), 0);
+    assert_eq!(snap_248(123), 0);
+    assert_eq!(snap_248(124), 248);
+    assert_eq!(snap_248(992), 992);
+    assert_eq!(snap_248(1000000), 999936);
+}

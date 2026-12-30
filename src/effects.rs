@@ -32,12 +32,10 @@ pub fn infer_program_effects(program: &Program) -> HashMap<String, BTreeSet<Effe
     effects
 }
 
-fn infer_with_origins(
-    program: &Program,
-) -> (
-    HashMap<String, BTreeSet<Effect>>,
-    HashMap<(String, Effect), String>,
-) {
+type EffectMap = HashMap<String, BTreeSet<Effect>>;
+type EffectOrigins = HashMap<(String, Effect), String>;
+
+fn infer_with_origins(program: &Program) -> (EffectMap, EffectOrigins) {
     let mut effects: HashMap<String, BTreeSet<Effect>> = HashMap::new();
     let mut calls: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut origins: HashMap<(String, Effect), String> = HashMap::new();

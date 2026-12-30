@@ -37,15 +37,23 @@ pub struct PortCheckReport {
 }
 
 impl PortCheckReport {
+    pub fn replay_passed(&self) -> bool {
+        self.cases_total >= self.min_cases && self.case_failures.is_empty()
+    }
+
     pub fn to_json(&self) -> JsonValue {
         let strs = |v: &[String]| JsonValue::Array(v.iter().map(|s| JsonValue::Str(s.clone())).collect());
         let fails = JsonValue::Array(self.case_failures.iter().map(|f| {
             JsonValue::obj(vec![("case", JsonValue::Int(f.index as i64)), ("reason", JsonValue::Str(f.reason.clone()))])
         }).collect());
+        let replay_ok = self.replay_passed();
         JsonValue::obj(vec![
             ("ok", JsonValue::Bool(self.passed)),
+            ("status", JsonValue::Str(if self.passed { "pass" } else { "fail" }.into())),
             ("function", JsonValue::Str(self.fn_name.clone())),
             ("verified", JsonValue::Bool(self.verified)),
+            ("proof_passed", JsonValue::Bool(self.verified)),
+            ("replay_passed", JsonValue::Bool(replay_ok)),
             ("proved_vcs", JsonValue::Int(self.proved_vcs as i64)),
             ("total_vcs", JsonValue::Int(self.total_vcs as i64)),
             ("cases_total", JsonValue::Int(self.cases_total as i64)),
@@ -58,9 +66,19 @@ impl PortCheckReport {
     }
 
     pub fn format_text(&self) -> String {
+        let proof_lbl = if self.verified { "PASS" } else { "FAIL" };
+        let replay_lbl = if self.replay_passed() { "PASS" } else { "FAIL" };
         let mut s = format!(
-            "Fang Port Gate [{}]: fn '{}' ({}/{} VCs proved, {}/{} cases passed, min={})\n",
-            if self.passed { "PASS" } else { "FAIL" }, self.fn_name, self.proved_vcs, self.total_vcs, self.cases_passed, self.cases_total, self.min_cases
+            "Fang Port Gate [{}]: fn '{}' (proof={} {}/{} VCs, replay={} {}/{} cases, min={})\n",
+            if self.passed { "PASS" } else { "FAIL" },
+            self.fn_name,
+            proof_lbl,
+            self.proved_vcs,
+            self.total_vcs,
+            replay_lbl,
+            self.cases_passed,
+            self.cases_total,
+            self.min_cases
         );
         for e in &self.compile_errors { s.push_str(&format!("  [COMPILE] {}\n", e)); }
         for c in &self.cheat_reasons { s.push_str(&format!("  [CHEAT  ] {}\n", c)); }

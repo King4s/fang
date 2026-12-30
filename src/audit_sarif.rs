@@ -261,7 +261,7 @@ pub fn run_extended_audit(
     let mut active_findings = Vec::new();
     let mut baseline_suppressed = 0usize;
     for f in &all_findings {
-        if baseline_ids.map_or(false, |b| b.contains(&f.id)) {
+        if baseline_ids.is_some_and(|b| b.contains(&f.id)) {
             baseline_suppressed += 1;
         } else {
             active_findings.push(f.clone());

@@ -1,6 +1,6 @@
 # Fang Test Suite Catalog
 
-Complete catalog of all **196 Rust tests** (**14 unit tests** in [`src/lib.rs`](../src/lib.rs) + **182 integration tests** across **49 test files** in `tests/`) as of version `2026.12.29+1223`, plus the built-in CLI test suites.
+Complete catalog of all **200 Rust tests** (**14 unit tests** in [`src/lib.rs`](../src/lib.rs) + **186 integration tests** across **50 test files** in `tests/`) as of version `2026.12.30+1513`, plus the built-in CLI test suites.
 
 Live machine-readable CI test data is also published at [king4s.github.io/fang/data/test-report.json](https://king4s.github.io/fang/data/test-report.json).
 
@@ -35,9 +35,9 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
 
 ---
 
-## Integration Tests (`tests/` — 182 tests across 49 files)
+## Integration Tests (`tests/` — 186 tests across 50 files)
 
-### 1. Core & Language Milestone Suites (68 tests across 10 files)
+### 1. Core & Language Milestone Suites (72 tests across 11 files)
 
 - [`tests/integration_tests.rs`](../tests/integration_tests.rs) (14)
   - `failing_demo_is_rejected`
@@ -117,6 +117,11 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
   - `issue2_alpha_renaming_shadowing_parity`
   - `issue2_idea10_generic_functions_verify_and_run`
   - `issue2_idea9_general_mut_ref_scalar_and_struct`
+- [`tests/usage_report_improvements_tests.rs`](../tests/usage_report_improvements_tests.rs) (4)
+  - `doctor_json_lists_executed_and_skipped_targets_explicitly`
+  - `grid_snap_example_proves_catches_bug_and_matches_4003_values`
+  - `grid_snap_js_and_python_integration_scripts_run`
+  - `port_check_json_separates_proof_and_replay_status`
 
 ### 2. Systems Gauntlet — Stages 1–11 (12 tests across 11 files)
 
@@ -275,3 +280,17 @@ fang llm-eval demo --format json   # run the 4-bucket LLM Verification-Gap demo
 - **`fang eval`**: Locked scorecard with **20** core proof tasks, **15** auto-repair tasks, **4** real-world tasks, **5** executable witnesses, and **200** locked differential fuzz programs.
 - **`fang port selftest`**: **10** built-in anti-cheat scenarios (1 honest pass + 9 deliberate cheat attempts).
 - **`fang llm-eval`**: **10** built-in Verification-Gap benchmark tasks for LLM grading (`midpoint`, `clamp_u8`, `safe_div`, `abs_diff`, `ring_next`, `checked_budget`, `page_count`, `is_ascii_digit`, `max3`, `saturating_add_u16`).
+
+---
+
+## Optional Host Toolchains & Skipped Paths
+
+Run `fang doctor --format json` to see exact `executed_targets` vs `skipped_targets` on your machine. Always-on built-in targets are `builtin_smt`, `interp`, and `direct_wasm` (`--backend wasm`). Optional host toolchains (`wasm32-unknown-unknown`, `z3`, `gcc`/`clang`, `node`, `python3`, `gofmt`, `antt`) emit `[FANG-SKIP]` stderr notices when skipped; set `FANG_REQUIRE_ALL_TARGETS=1` to fail closed if any optional target is missing.
+
+For CI integration with `fang port check`, always require the full gate condition (since `verified: true` proves only the `.fg` module, while `replay_passed: true` and `ok: true` confirm the JSONL oracle):
+
+```text
+exit_code == 0 && ok == true && status == "pass" && verified == true && proof_passed == true && replay_passed == true && cases_passed >= <min_cases>
+```
+
+Ready-to-run Node.js and Python examples live in [`examples/grid_snap_js_py/`](../examples/grid_snap_js_py/).

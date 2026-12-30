@@ -42,6 +42,8 @@ pub fn generate_vcs_with_ptr_bits(
     gen.vcs
 }
 
+pub(crate) type ShadowEntry = (Option<SymVal>, Option<Type>);
+
 pub(crate) struct VcGen<'a> {
     pub(crate) checked: &'a CheckedProgram,
     pub(crate) vcs: Vec<VerificationCondition>,
@@ -52,7 +54,7 @@ pub(crate) struct VcGen<'a> {
     pub(crate) env: HashMap<String, SymVal>,
     pub(crate) var_types: HashMap<String, Type>,
     pub(crate) param_entry_env: HashMap<String, SymVal>,
-    pub(crate) scope_shadows: Vec<HashMap<String, (Option<SymVal>, Option<Type>)>>,
+    pub(crate) scope_shadows: Vec<HashMap<String, ShadowEntry>>,
     pub(crate) path_conds: Vec<Formula>,
     pub(crate) seq_facts: Vec<Formula>,
     pub(crate) f64_axiom_pairs: BTreeSet<(String, String)>,
@@ -620,8 +622,8 @@ pub(crate) fn extract_fn_contract_formulas(
     }
     let mut bounds = gen.path_conds.clone();
     let reqs: Vec<Formula> = f.requires.iter().map(|r| gen.eval_formula(r, false)).collect();
-    bounds.extend(gen.seq_facts.drain(..));
+    bounds.append(&mut gen.seq_facts);
     let ens: Vec<Formula> = f.ensures.iter().map(|e| gen.eval_formula(e, false)).collect();
-    bounds.extend(gen.seq_facts.drain(..));
+    bounds.append(&mut gen.seq_facts);
     (bounds, reqs, ens)
 }

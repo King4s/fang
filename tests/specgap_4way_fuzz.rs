@@ -162,7 +162,10 @@ fn specgap_4way_backend_differential_250() {
             assert_eq!(c_vals[i], interp_vals[i], "Interp vs C11 mismatch on eval_case_{}", i);
         }
     } else {
-        eprintln!("specgap note: gcc/clang not found; C11 emission verified for 250/250 cases");
+        if std::env::var_os("FANG_REQUIRE_ALL_TARGETS").is_some() {
+            panic!("FANG_REQUIRE_ALL_TARGETS is set, but gcc/clang is not available on PATH");
+        }
+        eprintln!("[FANG-SKIP] specgap_4way_fuzz: gcc/clang not found; C11 emission verified for 250/250 cases (execution skipped)");
     }
 
     // Way 4: Direct WASM (50-program scalar subset)
@@ -201,15 +204,18 @@ fn specgap_4way_backend_differential_250() {
             .map(|l| l.trim().parse::<i128>().unwrap())
             .collect();
         assert_eq!(w_vals.len(), 50);
-        for i in 0..50 {
+        for (i, &w_val) in w_vals.iter().enumerate().take(50) {
             let expected = match eval_call(&w_checked, &format!("w_{}", i), vec![]).unwrap() {
                 fang::interp::Value::Int(n) => n,
                 other => panic!("unexpected {:?}", other),
             };
-            assert_eq!(w_vals[i], expected, "Interp vs WASM mismatch on w_{}", i);
+            assert_eq!(w_val, expected, "Interp vs WASM mismatch on w_{}", i);
         }
     } else {
-        eprintln!("specgap note: node not found; WASM binary header verified for 50-case module");
+        if std::env::var_os("FANG_REQUIRE_ALL_TARGETS").is_some() {
+            panic!("FANG_REQUIRE_ALL_TARGETS is set, but node is not available on PATH");
+        }
+        eprintln!("[FANG-SKIP] specgap_4way_fuzz: node not found; WASM binary header verified for 50-case module (execution skipped)");
     }
 
     let _ = fs::remove_dir_all(&dir);

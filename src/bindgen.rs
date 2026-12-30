@@ -202,14 +202,14 @@ fn emit_rust_bindings(
     };
     let raw = RustNativeBackend.emit_source(checked, &opts);
     let test_allow = if rust_unchecked {
-        "#[cfg(test)]\n#[test]\n#[allow(unused_unsafe, unused_parens, unused_variables, unused_assignments, unused_mut, dead_code)]\n"
+        "#[cfg(test)]\n#[test]\n#[allow(unused_unsafe, unused_parens, unused_variables, unused_assignments, unused_mut, dead_code, clippy::all)]\n"
     } else {
-        "#[cfg(test)]\n#[test]\n#[allow(unused_parens, unused_variables, unused_assignments, unused_mut, dead_code)]\n"
+        "#[cfg(test)]\n#[test]\n#[allow(unused_parens, unused_variables, unused_assignments, unused_mut, dead_code, clippy::all)]\n"
     };
     let fn_allow = if rust_unchecked {
-        "#[allow(unused_unsafe, unused_parens, unused_assignments, dead_code)]\n"
+        "#[allow(unused_unsafe, unused_parens, unused_assignments, dead_code, clippy::all)]\n"
     } else {
-        "#[allow(unused_parens, unused_assignments, dead_code)]\n"
+        "#[allow(unused_parens, unused_assignments, dead_code, clippy::all)]\n"
     };
     let test_names: Vec<&str> = checked
         .program

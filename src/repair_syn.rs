@@ -39,7 +39,7 @@ pub(crate) fn repair_missing_loop_invariants(
     if edits.is_empty() {
         return None;
     }
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut patched = source.to_string();
     let mut patches = Vec::new();
     for (offset, text, fname, clause) in edits {
@@ -134,7 +134,7 @@ pub(crate) fn repair_missing_decreases(source: &str) -> Option<(String, Vec<(Str
     if edits.is_empty() {
         return None;
     }
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut patched = source.to_string();
     let mut patches = Vec::new();
     for (offset, text, fname, clause) in edits {

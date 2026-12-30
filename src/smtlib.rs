@@ -91,8 +91,7 @@ fn parse_z3_model(output: &str) -> Vec<(String, String)> {
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i].trim();
-        if line.starts_with("(define-fun ") {
-            let rest = &line["(define-fun ".len()..];
+        if let Some(rest) = line.strip_prefix("(define-fun ") {
             if let Some(name) = rest.split_whitespace().next() {
                 if !name.starts_with("__") {
                     let val = lines

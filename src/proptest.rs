@@ -88,7 +88,7 @@ impl Rng {
         if lo >= hi {
             return lo;
         }
-        let span = (hi as i128).saturating_sub(lo);
+        let span = hi.saturating_sub(lo);
         if span == i128::MAX || span >= u64::MAX as i128 {
             return lo + (self.next_u64() as i128 % (span.min(u64::MAX as i128 - 1) + 1));
         }
@@ -354,7 +354,7 @@ fn gen_value(
                 }
             }
             // Bias most cases toward small numbers so bugs shrink fast and trigger frequently.
-            if (rng.next_u64() % 4) != 0 {
+            if !rng.next_u64().is_multiple_of(4) {
                 let s_lo = lo.max(-1000);
                 let s_hi = hi.min(1000);
                 if s_lo <= s_hi {

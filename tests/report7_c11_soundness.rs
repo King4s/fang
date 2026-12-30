@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::process::Command;
 
 use fang::backend::{Backend, CodegenOptions, TargetSpec};
@@ -18,8 +17,14 @@ fn find_cc() -> Option<&'static str> {
                 .unwrap_or(false)
         })
         .copied();
-    if cc.is_none() && std::env::var_os("FANG_REQUIRE_Z3").is_some() {
-        panic!("FANG_REQUIRE_Z3 is set, but no C compiler (gcc/clang) is available on PATH");
+    if cc.is_none()
+        && (std::env::var_os("FANG_REQUIRE_Z3").is_some()
+            || std::env::var_os("FANG_REQUIRE_ALL_TARGETS").is_some())
+    {
+        panic!("FANG_REQUIRE_Z3/FANG_REQUIRE_ALL_TARGETS is set, but no C compiler (gcc/clang) is available on PATH");
+    }
+    if cc.is_none() {
+        eprintln!("[FANG-SKIP] report7_c11_soundness: no C compiler (gcc/clang) on PATH; set FANG_REQUIRE_ALL_TARGETS=1 to fail");
     }
     cc
 }
@@ -129,7 +134,9 @@ fn main() { println(f(9223372036854775806)); }\n";
 
 #[test]
 fn report7_unproved_c11_retains_runtime_checks() {
-    let Some(_) = find_cc() else { return; };
+    if find_cc().is_none() {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("fang_r7_unproved_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -177,7 +184,7 @@ fn main() { let a = [10, 20]; println(f(&a, 1)); }\n";
                 target: TargetSpec::Native,
                 release: false,
                 verified: false,
-                emit_rs: Some(PathBuf::from(dir.join("ok.c"))),
+                emit_rs: Some(dir.join("ok.c")),
                 output_path: ok_bin.clone(),
             },
         )

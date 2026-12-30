@@ -333,24 +333,24 @@ fn fmt_js_expr_mode(checked: &CheckedProgram, expr: &Expr, as_big: bool, uses_dm
     }
 }
 
-fn fmt_go_expr(checked: &CheckedProgram, expr: &Expr) -> Option<String> {
+fn fmt_go_expr(_checked: &CheckedProgram, expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::IntLit(n) => Some(n.to_string()),
         ExprKind::FloatLit(s) => Some(s.clone()),
         ExprKind::BoolLit(b) => Some(if *b { "true".into() } else { "false".into() }),
         ExprKind::Var(name) => Some(name.clone()),
-        ExprKind::Len(inner) => Some(format!("len({})", fmt_go_expr(checked, inner)?)),
+        ExprKind::Len(inner) => Some(format!("len({})", fmt_go_expr(_checked, inner)?)),
         ExprKind::FieldAccess { base, field } => {
-            Some(format!("{}.{}", fmt_go_expr(checked, base)?, field))
+            Some(format!("{}.{}", fmt_go_expr(_checked, base)?, field))
         }
         ExprKind::Ref { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
-            fmt_go_expr(checked, inner)
+            fmt_go_expr(_checked, inner)
         }
-        ExprKind::Unary(UnOp::Not, inner) => Some(format!("(!({}))", fmt_go_expr(checked, inner)?)),
-        ExprKind::Unary(UnOp::Neg, inner) => Some(format!("(-({}))", fmt_go_expr(checked, inner)?)),
+        ExprKind::Unary(UnOp::Not, inner) => Some(format!("(!({}))", fmt_go_expr(_checked, inner)?)),
+        ExprKind::Unary(UnOp::Neg, inner) => Some(format!("(-({}))", fmt_go_expr(_checked, inner)?)),
         ExprKind::Binary(op, lhs, rhs) => {
-            let l = fmt_go_expr(checked, lhs)?;
-            let r = fmt_go_expr(checked, rhs)?;
+            let l = fmt_go_expr(_checked, lhs)?;
+            let r = fmt_go_expr(_checked, rhs)?;
             let s = match op {
                 BinOp::Add => format!("({} + {})", l, r),
                 BinOp::Sub => format!("({} - {})", l, r),

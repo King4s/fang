@@ -428,7 +428,7 @@ fn find_file_named(dir: &Path, target_names: &[&str]) -> Option<PathBuf> {
         let path = entry.path();
         if path.is_file() {
             let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if target_names.iter().any(|n| fname == *n) {
+            if target_names.contains(&fname) {
                 return Some(path);
             }
         }

@@ -23,6 +23,7 @@ pub enum Term {
     App(String, Vec<Term>),
 }
 
+#[allow(clippy::should_implement_trait)]
 impl Term {
     pub fn add(a: Term, b: Term) -> Term {
         Term::Add(Box::new(a), Box::new(b))
@@ -92,6 +93,7 @@ pub enum Formula {
     },
 }
 
+#[allow(clippy::should_implement_trait)]
 impl Formula {
     pub fn not(a: Formula) -> Formula {
         Formula::Not(Box::new(a))

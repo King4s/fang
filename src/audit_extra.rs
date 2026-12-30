@@ -490,7 +490,7 @@ fn apply_binop_flip_block(b: &mut Block, target_id: usize, new_op: BinOp) -> boo
             return true;
         }
     }
-    b.tail.as_mut().map_or(false, |t| apply_binop_flip_expr(t, target_id, new_op))
+    b.tail.as_mut().is_some_and(|t| apply_binop_flip_expr(t, target_id, new_op))
 }
 
 fn apply_binop_flip_expr(e: &mut Expr, target_id: usize, new_op: BinOp) -> bool {
@@ -505,7 +505,7 @@ fn apply_binop_flip_expr(e: &mut Expr, target_id: usize, new_op: BinOp) -> bool 
         ExprKind::If { cond, then_branch, else_branch } => {
             apply_binop_flip_expr(cond, target_id, new_op)
                 || apply_binop_flip_block(then_branch, target_id, new_op)
-                || else_branch.as_mut().map_or(false, |eb| apply_binop_flip_block(eb, target_id, new_op))
+                || else_branch.as_mut().is_some_and(|eb| apply_binop_flip_block(eb, target_id, new_op))
         }
         ExprKind::Unary(_, a) | ExprKind::Cast { expr: a, .. } => {
             apply_binop_flip_expr(a, target_id, new_op)

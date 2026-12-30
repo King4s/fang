@@ -79,23 +79,21 @@ pub fn run_lsp_server() -> Result<(), String> {
                 }
             }
             "textDocument/didChange" => {
-                if let (Some(uri), Some(changes)) = (
+                if let (Some(uri), Some(JsonValue::Array(arr))) = (
                     params
                         .and_then(|p| p.get("textDocument"))
                         .and_then(|t| t.get("uri"))
                         .and_then(|v| v.as_str()),
                     params.and_then(|p| p.get("contentChanges")),
                 ) {
-                    if let JsonValue::Array(arr) = changes {
-                        if let Some(text) = arr
-                            .last()
-                            .and_then(|c| c.get("text"))
-                            .and_then(|v| v.as_str())
-                        {
-                            docs.insert(uri.to_string(), text.to_string());
-                            let notif = publish_diagnostics(uri, text);
-                            write_lsp_message(&mut writer, &notif.to_json())?;
-                        }
+                    if let Some(text) = arr
+                        .last()
+                        .and_then(|c| c.get("text"))
+                        .and_then(|v| v.as_str())
+                    {
+                        docs.insert(uri.to_string(), text.to_string());
+                        let notif = publish_diagnostics(uri, text);
+                        write_lsp_message(&mut writer, &notif.to_json())?;
                     }
                 }
             }

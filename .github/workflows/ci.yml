@@ -115,6 +115,7 @@ jobs:
             examples/option_search.fg \
             examples/v1_showcase.fg \
             examples/ai_broker_policy.fg \
+            examples/grid_snap_js_py/grid_snap.fg \
             examples/multi_file/src/main.fg; do
             "$FANG" check "$ex" --format json
           done

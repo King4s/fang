@@ -191,14 +191,12 @@ impl TypeChecker {
                     ));
                 }
             }
-            Type::Enum(name) => {
-                if !self.enum_map.contains_key(name) {
-                    self.errors.push(Diagnostic::error(
-                        "E0205",
-                        format!("unknown enum '{}'", name),
-                        span,
-                    ));
-                }
+            Type::Enum(name) if !self.enum_map.contains_key(name) => {
+                self.errors.push(Diagnostic::error(
+                    "E0205",
+                    format!("unknown enum '{}'", name),
+                    span,
+                ));
             }
             _ => {}
         }

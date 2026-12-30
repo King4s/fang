@@ -84,11 +84,11 @@ fn gcd(a: i128, mut b: u128) -> i128 {
     (x as i128).max(1)
 }
 
-pub(crate) fn run_fourier_motzkin<'a>(
+pub(crate) fn run_fourier_motzkin(
     ineqs: Vec<LinearIneq>,
     fixed: Vec<Option<i128>>,
     vars: &VarTable,
-    bool_pos: Vec<(&'a str, bool)>,
+    bool_pos: Vec<(&str, bool)>,
     approx: bool,
 ) -> BranchRes {
     let num_vars = vars.len();

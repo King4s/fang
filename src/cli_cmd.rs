@@ -79,7 +79,7 @@ pub fn print_subcommand_help(cmd: &str) -> bool {
         "update" => "usage: fang update [--check] [--yes] [--force] [--repo <owner/name>] [--format text|json] [--install-notifier [--interval-mins <n>]] [--uninstall-notifier] [--notify-now | --test-notify]",
         "lsp" => "usage: fang lsp   (headless stdio Language Server)",
         "mcp" => "usage: fang mcp   (built-in stdio MCP server with 13 tools)",
-        "doctor" => "usage: fang doctor   (check rustc, wasm32, z3, gcc/clang)",
+        "doctor" => "usage: fang doctor [--format text|json]   (check toolchain & executed/skipped targets)",
         "agent-setup" => "usage: fang agent-setup [dir]",
         "init" => "usage: fang init <dir>",
         "targets" => "usage: fang targets",
@@ -96,39 +96,6 @@ pub fn cmd_lsp() -> i32 {
     } else {
         0
     }
-}
-
-pub fn cmd_doctor() -> i32 {
-    use std::process::Command;
-    println!("Fang {} toolchain doctor:", VERSION);
-    let check_tool = |cmd: &str, args: &[&str], label: &str| {
-        match Command::new(cmd).args(args).output() {
-            Ok(o) if o.status.success() => {
-                let first = String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or("ok")
-                    .trim()
-                    .to_string();
-                println!("  [OK     ] {:<14} {}", label, first);
-            }
-            _ => println!("  [MISSING] {:<14} (optional)", label),
-        }
-    };
-    check_tool("rustc", &["--version"], "rustc");
-    check_tool("z3", &["--version"], "z3");
-    check_tool("antt", &["--version"], "antt");
-    check_tool("gcc", &["--version"], "gcc");
-    check_tool("clang", &["--version"], "clang");
-    let targets = detect_installed_targets();
-    let has_wasm = targets.iter().any(|t| t == "wasm32-unknown-unknown");
-    if has_wasm {
-        println!("  [OK     ] {:<14} wasm32-unknown-unknown installed", "wasm32");
-    } else {
-        println!("  [MISSING] {:<14} run: rustup target add wasm32-unknown-unknown", "wasm32");
-    }
-    println!("  [OK     ] {:<14} {} modules embedded", "stdlib", fang::stdlib::list_modules().len());
-    0
 }
 
 pub fn cmd_bindgen(args: &[String]) -> i32 {

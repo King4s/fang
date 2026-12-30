@@ -18,8 +18,14 @@ fn find_cc() -> Option<&'static str> {
                 .unwrap_or(false)
         })
         .copied();
-    if cc.is_none() && std::env::var_os("FANG_REQUIRE_Z3").is_some() {
-        panic!("FANG_REQUIRE_Z3 is set, but no C compiler (gcc/clang) is available on PATH");
+    if cc.is_none()
+        && (std::env::var_os("FANG_REQUIRE_Z3").is_some()
+            || std::env::var_os("FANG_REQUIRE_ALL_TARGETS").is_some())
+    {
+        panic!("FANG_REQUIRE_Z3/FANG_REQUIRE_ALL_TARGETS is set, but no C compiler (gcc/clang) is available on PATH");
+    }
+    if cc.is_none() {
+        eprintln!("[FANG-SKIP] report6_c11_soundness: no C compiler (gcc/clang) on PATH; set FANG_REQUIRE_ALL_TARGETS=1 to fail");
     }
     cc
 }

@@ -147,7 +147,7 @@ pub fn repair_source(source: &str, solver: SolverMode) -> RepairResult {
         if edits.is_empty() {
             break;
         }
-        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        edits.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (offset, text) in edits {
             cur_src.insert_str(offset, &text);
         }

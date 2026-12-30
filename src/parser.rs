@@ -583,10 +583,9 @@ impl Parser {
                                 ));
                             }
                         }
-                    } else if self.eat(&TokenKind::Semi) {
-                        stmts.push(Stmt::Expr(expr));
-                    } else if matches!(expr.kind, ExprKind::If { .. } | ExprKind::Match { .. })
-                        && *self.peek_kind() != TokenKind::RBrace
+                    } else if self.eat(&TokenKind::Semi)
+                        || (matches!(expr.kind, ExprKind::If { .. } | ExprKind::Match { .. })
+                            && *self.peek_kind() != TokenKind::RBrace)
                     {
                         stmts.push(Stmt::Expr(expr));
                     } else if *self.peek_kind() == TokenKind::RBrace {

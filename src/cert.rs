@@ -34,7 +34,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 64];
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.chunks(64) {
         for (i, word) in w[..16].iter_mut().enumerate() {
             let j = i * 4;
             *word = u32::from_be_bytes([chunk[j], chunk[j + 1], chunk[j + 2], chunk[j + 3]]);
@@ -87,6 +87,7 @@ fn solver_label(mode: SolverMode) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn canonical_bundle_input(
     version: &str,
     solver: &str,

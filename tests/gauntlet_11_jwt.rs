@@ -81,6 +81,7 @@ fn fang_check_size(checked: &fang::ast::CheckedProgram, tok_len: usize, hdr_len:
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fang_check_time(
     checked: &fang::ast::CheckedProgram,
     has_exp: bool,

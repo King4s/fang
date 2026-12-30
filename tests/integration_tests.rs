@@ -248,9 +248,13 @@ fn wasm32_cross_compile_produces_valid_module() {
         .iter()
         .any(|t| t == "wasm32-unknown-unknown")
     {
-        if std::env::var_os("CI").is_some() || std::env::var_os("FANG_REQUIRE_Z3").is_some() {
-            panic!("wasm32-unknown-unknown target must be installed in CI");
+        if std::env::var_os("CI").is_some()
+            || std::env::var_os("FANG_REQUIRE_Z3").is_some()
+            || std::env::var_os("FANG_REQUIRE_ALL_TARGETS").is_some()
+        {
+            panic!("wasm32-unknown-unknown target must be installed in CI or when FANG_REQUIRE_ALL_TARGETS is set");
         }
+        eprintln!("[FANG-SKIP] wasm32_cross_compile_produces_valid_module: rustc target wasm32-unknown-unknown not installed (direct --backend wasm still tested separately; set FANG_REQUIRE_ALL_TARGETS=1 to fail)");
         return;
     }
     let src = read_example("clamp.fg");

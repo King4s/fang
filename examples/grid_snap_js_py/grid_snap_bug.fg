@@ -1,0 +1,15 @@
+// Intentional off-by-one regression (+ 123 instead of + 124).
+// Fang's SMT prover MUST reject this file with a counterexample (e.g. x = 124 -> 0 < 1).
+
+#[total]
+#[pure]
+#[no_alloc]
+#[no_recursion]
+pub fn snap_248(x: i64) -> i64
+    requires { x >= -1000000 && x <= 1000000 }
+    ensures { result % 248 == 0 && result >= x - 123 && result <= x + 124 }
+{
+    let shifted: i64 = x + 1000184;
+    let q: i64 = (shifted + 123) / 248;
+    (q - 4033) * 248
+}

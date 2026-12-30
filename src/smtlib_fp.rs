@@ -439,7 +439,7 @@ fn fmt_fp_term(t: &Term, sorts: &FpSorts) -> String {
     }
 }
 
-fn fmt_raw_fp_term(raw: &str, sorts: &FpSorts) -> String {
+fn fmt_raw_fp_term(raw: &str, _sorts: &FpSorts) -> String {
     let s = raw.trim();
     if let Some(hex) = s.strip_prefix("__f64_c_") {
         if hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -449,22 +449,22 @@ fn fmt_raw_fp_term(raw: &str, sorts: &FpSorts) -> String {
     if let Some((op, args)) = parse_fp_atom(s) {
         match op {
             "__f64_add" if args.len() == 2 => {
-                return format!("(fp.add RNE {} {})", fmt_raw_fp_term(&args[0], sorts), fmt_raw_fp_term(&args[1], sorts));
+                return format!("(fp.add RNE {} {})", fmt_raw_fp_term(&args[0], _sorts), fmt_raw_fp_term(&args[1], _sorts));
             }
             "__f64_sub" if args.len() == 2 => {
-                return format!("(fp.sub RNE {} {})", fmt_raw_fp_term(&args[0], sorts), fmt_raw_fp_term(&args[1], sorts));
+                return format!("(fp.sub RNE {} {})", fmt_raw_fp_term(&args[0], _sorts), fmt_raw_fp_term(&args[1], _sorts));
             }
             "__f64_mul" if args.len() == 2 => {
-                return format!("(fp.mul RNE {} {})", fmt_raw_fp_term(&args[0], sorts), fmt_raw_fp_term(&args[1], sorts));
+                return format!("(fp.mul RNE {} {})", fmt_raw_fp_term(&args[0], _sorts), fmt_raw_fp_term(&args[1], _sorts));
             }
             "__f64_div" if args.len() == 2 => {
-                return format!("(fp.div RNE {} {})", fmt_raw_fp_term(&args[0], sorts), fmt_raw_fp_term(&args[1], sorts));
+                return format!("(fp.div RNE {} {})", fmt_raw_fp_term(&args[0], _sorts), fmt_raw_fp_term(&args[1], _sorts));
             }
             "__f64_rem" if args.len() == 2 => {
-                return format!("(__f64_rem {} {})", fmt_raw_fp_term(&args[0], sorts), fmt_raw_fp_term(&args[1], sorts));
+                return format!("(__f64_rem {} {})", fmt_raw_fp_term(&args[0], _sorts), fmt_raw_fp_term(&args[1], _sorts));
             }
             "__f64_neg" if args.len() == 1 => {
-                return format!("(fp.neg {})", fmt_raw_fp_term(&args[0], sorts));
+                return format!("(fp.neg {})", fmt_raw_fp_term(&args[0], _sorts));
             }
             "__f64_from_int" if args.len() == 1 => {
                 return format!("((_ to_fp 11 53) RNE (to_real {}))", fmt_raw_int_term(&args[0]));

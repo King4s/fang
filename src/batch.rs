@@ -72,9 +72,9 @@ fn handle_batch_line(line: &str) -> JsonValue {
     ])
 }
 
-fn load_req(
-    req: &JsonValue,
-) -> Result<(String, Vec<(String, String)>, crate::ast::CheckedProgram), JsonValue> {
+type LoadedReq = (String, Vec<(String, String)>, crate::ast::CheckedProgram);
+
+fn load_req(req: &JsonValue) -> Result<LoadedReq, JsonValue> {
     if let Some(src) = req.get("source").and_then(|v| v.as_str()) {
         let files = vec![("<source>".to_string(), src.to_string())];
         match check_source(src) {

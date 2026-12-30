@@ -141,9 +141,10 @@ pub fn check_source(source: &str) -> Result<CheckedProgram, Vec<Diagnostic>> {
     typecheck::typecheck(program)
 }
 
-pub fn check_file(
-    entry: &Path,
-) -> Result<(Vec<(String, String)>, CheckedProgram), (Vec<(String, String)>, Vec<Diagnostic>)> {
+pub type SourceFiles = Vec<(String, String)>;
+pub type CheckFileResult = Result<(SourceFiles, CheckedProgram), (SourceFiles, Vec<Diagnostic>)>;
+
+pub fn check_file(entry: &Path) -> CheckFileResult {
     let loaded = loader::load_program_from_file(entry)
         .map_err(|diags| (vec![(entry.display().to_string(), String::new())], diags))?;
     match typecheck::typecheck(loaded.program) {

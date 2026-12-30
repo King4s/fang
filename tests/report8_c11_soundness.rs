@@ -19,8 +19,14 @@ fn find_cc() -> Option<&'static str> {
                 .unwrap_or(false)
         })
         .copied();
-    if cc.is_none() && std::env::var_os("FANG_REQUIRE_Z3").is_some() {
-        panic!("FANG_REQUIRE_Z3 is set, but no C compiler (gcc/clang) is available on PATH");
+    if cc.is_none()
+        && (std::env::var_os("FANG_REQUIRE_Z3").is_some()
+            || std::env::var_os("FANG_REQUIRE_ALL_TARGETS").is_some())
+    {
+        panic!("FANG_REQUIRE_Z3/FANG_REQUIRE_ALL_TARGETS is set, but no C compiler (gcc/clang) is available on PATH");
+    }
+    if cc.is_none() {
+        eprintln!("[FANG-SKIP] report8_c11_soundness: no C compiler (gcc/clang) on PATH; set FANG_REQUIRE_ALL_TARGETS=1 to fail");
     }
     cc
 }
@@ -213,9 +219,7 @@ fn report8_unproved_c11_integer_overflow_checks() {
     let run_unproved_c = |label: &str, src: &str| -> Option<(std::process::ExitStatus, String)> {
         let checked = check_source(src).unwrap_or_else(|e| panic!("{} check failed: {:?}", label, e));
         let c_src = CBackend::try_emit_source_checked(&checked, false, true).unwrap();
-        let Some(cc) = cc else {
-            return None;
-        };
+        let cc = cc?;
         let c_path = dir.join(format!("{}.c", label));
         let bin_path = dir.join(if cfg!(windows) {
             format!("{}.exe", label)
