@@ -574,7 +574,7 @@ pub fn install_windows_notifier(interval_mins: u32, fang_exe: &Path) -> Result<S
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (interval_mins, fang_exe);
-        return Err("the native popup notifier is currently Windows-only (use cron with `fang update` on Unix)".into());
+        Err("the native popup notifier is currently Windows-only (use cron with `fang update` on Unix)".into())
     }
     #[cfg(target_os = "windows")]
     {
@@ -635,7 +635,7 @@ pub fn install_windows_notifier(interval_mins: u32, fang_exe: &Path) -> Result<S
 pub fn uninstall_windows_notifier() -> Result<String, String> {
     #[cfg(not(target_os = "windows"))]
     {
-        return Err("the native popup notifier is currently Windows-only".into());
+        Err("the native popup notifier is currently Windows-only".into())
     }
     #[cfg(target_os = "windows")]
     {
@@ -656,7 +656,7 @@ pub fn run_windows_notifier_now(test_popup: bool, fang_exe: &Path) -> Result<(),
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (test_popup, fang_exe);
-        return Err("the native popup notifier is currently Windows-only".into());
+        Err("the native popup notifier is currently Windows-only".into())
     }
     #[cfg(target_os = "windows")]
     {
